@@ -1,0 +1,11 @@
+{
+  "name": "research-loop",
+  "version": "0.5.0",
+  "description": "Evidence-based research handoffs across Codex sessions.",
+  "skills": "./skills/",
+  "mcpServers": "./mcp.json",
+  "interface": {
+    "displayName": "research_loop",
+    "shortDescription": "在对话中接续研究、查看进展和调整任务"
+  }
+}

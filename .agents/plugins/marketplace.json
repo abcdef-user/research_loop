@@ -1,0 +1,12 @@
+{
+  "name": "research-loop-local",
+  "interface": {"displayName": "research_loop 本地插件"},
+  "plugins": [
+    {
+      "name": "research-loop",
+      "source": {"source": "local", "path": "./"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Productivity"
+    }
+  ]
+}

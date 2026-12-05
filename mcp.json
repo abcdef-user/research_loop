@@ -1,0 +1,10 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "research_loop_models": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["-B", "./scripts/model_picker.py"]
+    }
+  }
+}

@@ -1,0 +1,11 @@
+.research-loop/
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+*.sqlite*
+*.db*
+node_modules/
+dist/
+.env
+.env.*

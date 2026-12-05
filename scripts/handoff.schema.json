@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["question", "finding", "interpretation", "evidence", "next", "next_question", "next_focus", "reason"],
+  "properties": {
+    "question": {"type": "string"},
+    "finding": {"type": "string"},
+    "interpretation": {"type": "string"},
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["observation", "conditions", "kind", "path", "locator", "focus"],
+        "properties": {
+          "observation": {"type": "string"},
+          "conditions": {"type": "string"},
+          "kind": {"type": "string", "enum": ["derivation", "exploration", "confirmation", "diagnosis", "review"]},
+          "path": {"type": "string"},
+          "locator": {"type": "string"},
+          "focus": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "next": {"type": "string", "enum": ["research", "review", "stop", "blocked"]},
+    "next_question": {"type": "string"},
+    "next_focus": {"type": "array", "items": {"type": "string"}},
+    "reason": {"type": "string"}
+  }
+}
