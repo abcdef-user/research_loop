@@ -53,6 +53,23 @@ def rollout_path(thread_id, home=None):
     return None
 
 
+def continuation_line(path: Path) -> int | None:
+    """Locate the next turn in a Codex rollout that has stayed uncompacted."""
+    number = 0
+    with path.open("rb") as source:
+        for number, line in enumerate(source, 1):
+            if b'"compacted"' not in line and b'"context_compacted"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and (event.get("type") == "compacted" or (
+                    event.get("type") == "event_msg" and event_type(event) == "context_compacted")):
+                return None
+    return number + 1
+
+
 def rollout_events(path, first_line, turn_id=None):
     """Select one Codex turn, preserving partial records for an active turn."""
     current = None

@@ -102,8 +102,8 @@ def work_threads(directory):
 
 def register_threads(state, call, entries):
     config = state["config"]
-    title = " ".join(config["goal"].split())[:42]
-    name = f"研究接力 · {title} · {state['id'][:8]}"
+    title = " ".join((config.get("goal") or "").split())[:42]
+    name = f"研究接力 · {title or '开放研究'} · {state['id'][:8]}"
     report = {"section": None, "threads": [], "unavailable": []}
     readable = []
     for thread_id, entry in entries:

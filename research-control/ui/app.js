@@ -288,6 +288,7 @@ function renderMessage(item, index) {
   const title = item.label || (item.role === "user" ? "提交给研究者" : "研究者");
   box.append(element("strong", title, "muted"), element("p", item.text));
   if (item.input) box.append(detail("查看实际发送的完整内容", item.input, key));
+  if (item.raw_message) box.append(detail("查看原始消息", item.raw_message, key));
   if (item.handoff) {
     const list = element("dl");
     for (const [field, label] of [["interpretation", "解释"], ["next_question", "建议检验的问题"], ["reason", "理由"]]) {

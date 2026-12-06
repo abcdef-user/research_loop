@@ -152,8 +152,6 @@ class Workspace:
 
     def start(self, body):
         goal = web_text(body, "goal", 1800)
-        if not goal:
-            raise ValueError("开始前需要本次研究目标。")
         backend = body.get("backend", "codex")
         if backend == "dsh":
             if self.root != self.path / ".research-loop":
@@ -161,7 +159,8 @@ class Workspace:
             result = bridge_request(self.path, "start", {"goal": goal})
         elif backend == "codex":
             options = ["start", "--background", "--workspace", str(self.path), "--run-root", str(self.root)]
-            options.append(f"--goal={goal}")
+            if goal:
+                options.append(f"--goal={goal}")
             for field, limit in (("model", 150), ("reasoning-effort", 60), ("deliverable", 1600)):
                 if value := web_text(body, field, limit):
                     options.append(f"--{field}={value}")
@@ -390,9 +389,10 @@ def main():
     if run:
         runtime.read_run(run.name)
     identity = hashlib.sha256(str(relay).encode())
+    identity.update(Path(__file__).read_bytes())
+    identity.update((PLUGIN / "records.py").read_bytes())
     if args.all_workspaces:
         identity.update(b"|all-workspaces|")
-        identity.update(Path(__file__).read_bytes())
         identity.update((PLUGIN / "overview.py").read_bytes())
     key = identity.hexdigest()[:12]
     marker = root / f".research-control-{key}.json"

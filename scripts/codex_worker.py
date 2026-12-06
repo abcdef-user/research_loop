@@ -12,6 +12,8 @@ import signal
 import subprocess
 import time
 
+from shared_state import server_environment
+
 
 NON_TOOL_ITEMS = {"agent_message", "reasoning", "plan", "todo_list"}
 
@@ -32,6 +34,7 @@ class Usage:
 @dataclass
 class Events:
     completed: bool = False
+    context_compacted: bool = False
     usage_reported: bool = False
     possible_effects: bool = False
     thread_id: str | None = None
@@ -65,6 +68,8 @@ def read_events(path: Path) -> Events:
                 thread_id = event.get("thread_id")
                 if isinstance(thread_id, str):
                     result.thread_id = thread_id
+            if event_type == "dsh.context_compacted":
+                result.context_compacted = True
             if event_type.startswith("item."):
                 item = event.get("item")
                 if not isinstance(item, dict):
@@ -118,6 +123,8 @@ def classify(events: Events, stderr: str) -> tuple[str, int | None]:
         "approval required", "model_not_found",
     )):
         return "configuration", None
+    if "research_loop_state" in text and ("mcp" in text or "required" in text):
+        return "shared_state:worker_mcp", None
     if re.search(r"\b(?:http|status(?: code)?)\s*[:=]?\s*(408|500|502|503|504)\b", text) or any(
         word in text for word in ("connection reset", "connection refused", "temporarily unavailable",
                                   "service unavailable", "stream disconnected", "timed out connecting")
@@ -202,15 +209,23 @@ def supervise(
 def execute(
     config: dict, attempt: Path, prompt: str, timeout: float | None, lock_fd: int, pause_request: Path,
 ) -> tuple[str, int | None]:
-    schema = Path(__file__).with_name("handoff.schema.json")
     command = [config["codex"], "exec", "--cd", config["workspace"], "--sandbox", config["sandbox"]]
     thread_id = config.get("resume_worker")
     if thread_id:
         command.append("resume")
     command.extend([
-        "--skip-git-repo-check", "--json", "--output-schema", str(schema),
+        "--skip-git-repo-check", "--json",
         "--output-last-message", str(attempt / "result.json"), "-c", "agents.max_concurrent_threads_per_session=3",
     ])
+    # These overrides bind just this worker to the controller's native service.
+    server = "mcp_servers.research_loop_state"
+    command.extend([
+        "-c", f"{server}.command={json.dumps(config['node'], ensure_ascii=False)}",
+        "-c", f"{server}.args={json.dumps([config['state_server']], ensure_ascii=False)}",
+        "-c", f"{server}.required=true",
+    ])
+    for name, value in server_environment(config).items():
+        command.extend(["-c", f"{server}.env.{name}={json.dumps(value, ensure_ascii=False)}"])
     if config.get("model"):
         command.extend(["--model", config["model"]])
     if config.get("reasoning_effort"):

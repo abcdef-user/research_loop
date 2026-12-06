@@ -15,12 +15,11 @@ test("use the DSH session's pending route, even when the model name is the same"
   assert.deepEqual(selectedRoute({ stateOf: () => ({ pending: null }) }, agent), current);
 });
 
-test("the DSH launch command requires a research goal", async () => {
-  const commands = new Map();
-  apply({ tools: { register() {} }, commands: { register: command => commands.set(command.name, command) } });
-  const result = await commands.get("research-loop").handler({ rawInput: "  " });
-  assert.equal(result.kind, "error");
-  assert.match(result.text, /研究任务/);
+test("a DSH launch reports missing native shared-state tools before dispatch", async () => {
+  const ctx = { tools: { get: name => name === "shared_state_surface" } };
+  const exec = { agent: {}, signal: new AbortController().signal };
+  await assert.rejects(runController({ ctx, exec, args: ["start"], route: { model: "chosen" } }),
+    /共享状态接口未就绪.*shared_state_record_decision/);
 });
 
 test("the native history command reads old results without prompting the model", async t => {
@@ -62,8 +61,8 @@ test("the DSH adapter sends the exact native route and keeps both handoffs in on
   const probe = spawnSync("python", ["-B", "-c",
     "import sys; sys.path.insert(0, sys.argv[1]); from research_loop import discover; print(discover()[0])", scripts],
   { encoding: "utf8", timeout: 5000 });
-  const server = process.env.RESEARCH_LOOP_TEST_SERVER || probe.stdout?.trim();
-  if (!server) {
+  const server = probe.stdout?.trim();
+  if (probe.status !== 0 || !server) {
     t.skip("Python and a local shared-state service are required");
     return;
   }
@@ -78,11 +77,11 @@ test("the DSH adapter sends the exact native route and keeps both handoffs in on
   await writeFile(join(workspace, "evidence.md"), "第一项可追溯的观察\n", "utf8");
 
   const seen = [];
-  const ctx = { subagents: { async start(backend, request) {
+  const ctx = { tools: { get: name => name.startsWith("shared_state_") }, subagents: { async start(backend, request) {
     assert.equal(backend, "spawn");
     seen.push(request.agentOptions);
     const round = seen.length;
-    assert.match(request.prompt[0].text, /Compare the fixture/);
+    assert.match(request.prompt[0].text, /shared_state_surface/);
     const handoff = {
       question: "有限窗残差", finding: "可追溯的观察", interpretation: "核对窗口",
       evidence: [{ observation: "读数", conditions: "第一窗", kind: "diagnosis",
@@ -97,7 +96,7 @@ test("the DSH adapter sends the exact native route and keeps both handoffs in on
   const firstRoute = { provider: "first", model: "gpt-6.2-sol" };
   const nextRoute = { provider: "second", model: "gpt-6.2-sol" };
   const first = await runController({ ctx, exec, workspace, python: "python", route: firstRoute,
-    args: ["start", "--workspace", workspace, "--backend", "dsh", "--goal", "Compare the fixture", "--one-round",
+    args: ["start", "--workspace", workspace, "--backend", "dsh", "--one-round",
       "--state-server", server, "--state-root", database, "--provider", firstRoute.provider, "--model", firstRoute.model] });
   assert.equal(first.status, "ready");
   const second = await runController({ ctx, exec, workspace, python: "python", route: nextRoute,
@@ -109,13 +108,13 @@ test("the DSH adapter sends the exact native route and keeps both handoffs in on
 });
 
 
-test("durable DSH dispatch can reuse a session after compaction", async t => {
+test("durable DSH dispatch reuses a session until it reports compaction", async t => {
   const scripts = fileURLToPath(new URL("../scripts/", import.meta.url));
   const probe = spawnSync("python", ["-B", "-c",
     "import sys; sys.path.insert(0, sys.argv[1]); from research_loop import discover; print(discover()[0])", scripts],
     { encoding: "utf8", timeout: 5000 });
-  const server = process.env.RESEARCH_LOOP_TEST_SERVER || probe.stdout?.trim();
-  if (!server) return t.skip("local shared-state service unavailable");
+  const server = probe.stdout?.trim();
+  if (probe.status !== 0 || !server) return t.skip("local shared-state service unavailable");
   const root = await mkdtemp(join(await realpath(tmpdir()), "research-loop-dsh-durable-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const workspace = join(root, "work");
@@ -162,15 +161,15 @@ test("durable DSH dispatch can reuse a session after compaction", async t => {
     subagents: { async startContinuable({ request }) {
       assert.deepEqual(request.agentOptions, route);
       assert.match(request.prompt[0].text, /schema/);
-      assert.equal(turns, 0);
-      sessions.set(childId, []);
-      return { childId, messageId: accept(childId, request.prompt) };
+      const session = turns === 0 ? childId : "dsh-fresh-child";
+      assert.ok(turns === 0 || turns === 2);
+      sessions.set(session, []);
+      return { childId: session, messageId: accept(session, request.prompt) };
     }, async prompt({ childSessionId, content, delivery }) {
       assert.equal(childSessionId, childId);
       assert.equal(delivery, "queue");
       assert.match(content[0].text, /Read the second value/);
-      assert.match(content[0].text, /Compare the fixture/);
-      assert.match(content[0].text, /schema/);
+      assert.doesNotMatch(content[0].text, /最终交接的 JSON schema|按用户要求交付|Compare the fixture/);
       return { messageId: accept(childId, content) };
     }, interrupt() { assert.fail("unexpected interrupt"); } },
   };
@@ -178,7 +177,7 @@ test("durable DSH dispatch can reuse a session after compaction", async t => {
   const first = await runController({ ctx, exec, workspace, python: "python", route,
     args: ["start", "--workspace", workspace, "--backend", "dsh", "--goal", "Compare the fixture", "--state-server", server,
       "--state-root", database, "--provider", route.provider, "--model", route.model, "--reasoning-effort", route.reasoningEffort] });
-  assert.equal(first.status, "finished", first.reason);
+  assert.equal(first.status, "finished");
   assert.equal(first.completed_rounds, 3);
   assert.equal(first.reported_usage.input_tokens, 600);
   const second = await runController({ ctx, exec, workspace, python: "python", args: ["record", "--run", first.run, "--round", "2"] });
@@ -191,5 +190,5 @@ test("durable DSH dispatch can reuse a session after compaction", async t => {
   assert.equal(second.usage.requests[1].input_token_basis, "exact_total_minus_output");
   assert.equal(second.usage.totals_observed.cache_write_input_tokens, null);
   const third = await runController({ ctx, exec, workspace, python: "python", args: ["record", "--run", first.run, "--round", "3"] });
-  assert.equal(third.worker_thread_id, childId);
+  assert.equal(third.worker_thread_id, "dsh-fresh-child");
 });

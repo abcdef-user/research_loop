@@ -48,11 +48,10 @@ export function apply(ctx, config = {}) {
     let args;
     if (action === "/start") {
       const goal = body.goal ?? "";
-      if (typeof goal !== "string" || goal.length > 1800) throw new Error("研究目标最多 1800 个字符。");
-      if (!goal.trim()) throw new Error("开始前需要本次研究目标。");
+      if (typeof goal !== "string" || goal.length > 1800) throw new Error("起始问题最多 1800 个字符。");
       args = ["start", "--workspace", workspace, "--project", config.project ?? workspace.split(/[\\/]/).at(-1),
         "--backend", "dsh"];
-      args.push(`--goal=${goal.trim()}`);
+      if (goal.trim()) args.push(`--goal=${goal.trim()}`);
       if (config.node) args.push("--node", config.node);
     } else {
       if (!validId.test(body.id ?? "")) throw new Error("任务 ID 无效。");

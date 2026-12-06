@@ -2,6 +2,7 @@
 
 import json
 
+from handoff import parse_worker_result, read_worker_result, round_input_topic
 from history import ATTEMPT, published_round
 from run_records import attempt_records, read_usage, rollout_events, stream
 
@@ -47,10 +48,14 @@ def message(role, text, *, label=None, timestamp=None):
 
 
 def worker_reply(text, timestamp=None):
-    parsed = json_object(text.removeprefix("```json").removesuffix("```").strip())
-    if parsed and isinstance(parsed.get("finding"), str) and "interpretation" in parsed:
-        return {**message("assistant", parsed["finding"], label="研究交接", timestamp=timestamp),
-                "handoff": parsed}
+    try:
+        parsed = parse_worker_result(text)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("finding"), str) and "interpretation" in parsed:
+        summary = next((parsed[key] for key in ("finding", "interpretation", "reason", "question")
+                        if isinstance(parsed.get(key), str) and parsed[key].strip()), "")
+        return {**message("assistant", summary, label="轮内进展", timestamp=timestamp), "raw_message": text}
     return message("assistant", text, timestamp=timestamp)
 
 
@@ -122,10 +127,7 @@ def round_detail(directory, state, number, selected):
              else read_usage(log, rollout, first_line, saved))
     context = context or {}
     messages = []
-    previous = context.get("previous_handoff") or {}
-    topic = (context.get("working_question") or previous.get("proposed_question")
-             or context.get("user_question") or context.get("goal"))
-    label = "上一轮建议" if previous.get("proposed_question") == topic else "用户给出的起始问题"
+    topic, label = round_input_topic(context)
     sent = (saved or {}).get("prompt")
     if topic or sent:
         messages.append({**message("user", topic or "本轮收到的上下文", label=label if topic else "轮次输入"),
@@ -135,8 +137,17 @@ def round_detail(directory, state, number, selected):
     dsh_output = dsh_messages(dsh) if dsh.is_file() else []
     messages.extend(dsh_output or codex_messages(log))
     handoff = published_round(directory, state, number, detail=False) if number <= state["completed"] else {}
-    if selected == available[-1] and handoff.get("finding") and not any("handoff" in item for item in messages):
-        messages.append({**message("assistant", handoff["finding"], label="研究交接"), "handoff": handoff})
+    if selected == available[-1] and handoff and not handoff.get("unavailable"):
+        timestamp = None
+        last_reply = next((index for index in reversed(range(len(messages))) if messages[index]["role"] == "assistant"), None)
+        if last_reply is not None and (raw := messages[last_reply].get("raw_message")):
+            try:
+                if parse_worker_result(raw) == read_worker_result(attempt / "result.json"):
+                    timestamp = messages.pop(last_reply)["time"]
+            except (OSError, ValueError):
+                pass
+        messages.append({**message("assistant", handoff.get("finding", ""), label="研究交接", timestamp=timestamp),
+                         "handoff": handoff})
     route = dict((saved or {}).get("route") or {})
     turn = None
     if rollout:

@@ -19,9 +19,12 @@ import time
 import uuid
 
 from codex_worker import Usage, execute, read_events
-from handoff import HandoffError, bounded_text, compact, digest, read_json, select_evidence, validate, workspace_file
+from handoff import (
+    HandoffError, bounded_text, compact, digest, read_json, read_worker_result, round_input_topic, select_evidence,
+    user_question, validate, workspace_file,
+)
 from history import RUN_ID, history_text, run_history, workspace_history
-from run_records import read_usage, record_text, records, register_note, rollout_path, unseen_notes
+from run_records import continuation_line, read_usage, record_text, records, register_note, rollout_path, unseen_notes
 from runtime_paths import codex_command, state_installation
 from shared_state import SharedError, SharedState
 
@@ -32,6 +35,7 @@ ROLE_FILES = {
     "review": "object-grounded-research-review",
 }
 ROLE_FOLDERS = {"research": "main_research", "review": "verification"}
+WORKER_ROUND_LIMIT = 3
 READY = {"ready", "running"}
 TERMINAL = {"finished", "blocked", "budget"}
 PAUSE_FILE = ".pause"
@@ -117,12 +121,12 @@ def settings(args) -> dict:
     focus = [bounded_text(term, "focus term", 60) for term in args.focus]
     if len(focus) > 6 or len(args.source) > 8:
         raise HandoffError("use at most six focus terms and eight pinned sources")
-    goal = bounded_text(args.goal, "goal", 1_800)
+    goal = bounded_text(args.goal, "starting point", 1_800, empty=True)
     return {
         "workspace": str(workspace),
         "project": bounded_text(args.project or workspace.name, "project", 200),
         "goal": goal,
-        "question": bounded_text(args.question or goal[:350], "question", 350),
+        "question": bounded_text(args.question, "question", 350) if args.question else None,
         "focus": list(dict.fromkeys(focus)),
         "sources": list(dict.fromkeys(workspace_file(workspace, path) for path in args.source)),
         "codex": codex,
@@ -167,30 +171,101 @@ def previous_context(last: dict | None) -> dict | None:
     return {
         "id": last["id"], "revision": last["revision"], "actor": last["actor"],
         "question": body["question"], "finding": body["finding"], "interpretation": body["interpretation"],
+        "role": body.get("role"), "worker_model": body.get("worker_model"),
+        "worker_provider": body.get("worker_provider"),
         "proposed_question": body["next_question"], "reason": body["reason"],
         "evidence": [{key: item[key] for key in ("observation", "kind", "conditions", "path", "locator")}
                      for item in body["evidence"][:2]],
     }
 
 
+def project_entries(decisions: list[dict]) -> list[dict]:
+    entries = []
+    for row in decisions:
+        identifier = row.get("decisionId", "")
+        if row.get("status") == "invalidated" or not (
+                identifier == "PROJECT-STRUCTURE" or identifier.startswith("PROJECT-MODULE-")):
+            continue
+        sources = []
+        for evidence in row.get("evidence", []):
+            path = evidence.get("path") if isinstance(evidence, dict) else evidence
+            if isinstance(path, str) and path:
+                sources.append(path)
+                break
+        entries.append({"decision_id": identifier, "subject": row.get("subject"), "sources": sources})
+        if len(entries) == 8:
+            break
+    return entries
+
+
+def recent_judgments(decisions: list[dict], previous_id: str | None) -> list[dict]:
+    entries = []
+    for row in decisions:
+        identifier = row.get("decisionId", "")
+        if (not identifier or identifier == previous_id or row.get("status") == "invalidated"
+                or identifier == "PROJECT-STRUCTURE" or identifier.startswith("PROJECT-MODULE-")):
+            continue
+        text = row.get("decision") or ""
+        try:
+            body = json.loads(text)
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and body.get("kind") == "research-loop-handoff":
+            text = "\n".join(part for part in (body.get("finding"), body.get("interpretation")) if isinstance(part, str))
+        entries.append({
+            "id": identifier, "subject": row.get("subject"), "revision": row.get("revision"),
+            "actor": row.get("actorId"), "status": row.get("status"), "summary": text[:400],
+        })
+        if len(entries) == 5:
+            break
+    return entries
+
+
 def prepare(directory: Path, state: dict, shared: SharedState):
     config, last = state["config"], state["last"]
+    last_id = last["id"] if last else None
+    revision, decisions = shared.view(config["pages"], required_decision=last_id)
+    if last:
+        decision = next(row for row in decisions if row["decisionId"] == last_id)
+        last = shared.handoff(decision, last)
     role = last["body"]["next"] if last else "research"
-    question = (last["body"]["next_question"] if last else None) or config.get("question") or config["goal"][:350]
-    focus = (last["body"]["next_focus"] or config["focus"]) if last else config["focus"]
-    revision, decisions = shared.view(config["pages"])
-    pending = {
-        "number": state["completed"] + 1, "role": role, "revision": revision,
+    if role not in ROLE_FILES:
+        raise SharedError("HANDOFF_NOT_CONTINUING", "the shared handoff does not schedule another round")
+    previous = previous_context(last)
+    start = config.get("goal") or ""
+    context = {"goal": start, "user_question": config.get("question"), "previous_handoff": previous}
+    if not user_question(context):
+        context.pop("user_question")
+    question, _ = round_input_topic(context)
+    focus = last["body"]["next_focus"] if last else config["focus"]
+    pending = state["pending"] or {
+        "number": state["completed"] + 1,
         "active_attempt": None, "retried": False, "publishing": False, "body": None,
     }
+    pending.update(role=role, revision=revision)
     target = round_dir(directory, pending)
     target.mkdir(mode=0o700, exist_ok=True)
+    shared_context = {"project_id": config["project"], "workspace": config["workspace"], "revision": revision}
+    if last_id:
+        shared_context["previous_decision"] = last_id
+    if entries := project_entries(decisions):
+        shared_context["entries"] = entries
+    related_evidence = select_evidence(decisions, question or "", focus, last_id)
+    project_evidence = []
+    if last:
+        starting_question = "\n".join(filter(None, (start, user_question(context))))
+        related_sources = {(entry["path"], entry.get("locator")) for entry in related_evidence}
+        project_evidence = [
+            entry for entry in select_evidence(decisions, starting_question, config["focus"], last_id)
+            if (entry["path"], entry.get("locator")) not in related_sources
+        ]
     write_json(target / "context.json", {
-        "goal": config["goal"], "working_question": question, "focus": focus,
-        "requested_deliverable": config.get("deliverable"),
+        **context, "focus": focus, "requested_deliverable": config.get("deliverable"),
         "role": role, "read_revision": revision, "pinned_sources": config["sources"],
-        "previous_handoff": previous_context(last),
-        "related_evidence": select_evidence(decisions, question, focus, last["id"] if last else None),
+        "shared_state": shared_context,
+        "recent_judgments": recent_judgments(decisions, last_id),
+        "related_evidence": related_evidence,
+        **({"project_evidence": project_evidence} if project_evidence else {}),
     })
     state["pending"] = pending
     write_json(directory / "state.json", state)
@@ -205,23 +280,75 @@ def role_reference(workspace: Path, role: str) -> str:
     return (PLUGIN / "skills" / skill / "SKILL.md").as_posix()
 
 
-def make_prompt(role: str, context: dict, *, workspace: Path, round_number: int) -> str:
-    guidance = role_reference(workspace, role)
-    data = compact(context)
+def prompt_requirements(context: dict) -> dict:
+    return {"goal": context.get("goal"), "user_question": user_question(context),
+            "requested_deliverable": context.get("requested_deliverable"), "pinned_sources": context.get("pinned_sources")}
+
+
+def make_prompt(role: str, context: dict, *, workspace: Path, round_number: int, previous_requirements=None, backend="codex") -> str:
+    data = {key: context[key] for key in ("shared_state", "project_evidence", "recent_judgments", "user_notes")
+            if context.get(key)}
+    heading = (
+        "本轮由你根据对象的实际状态、原件与工作反馈，形成和修订自己的问题、判断与行动。"
+        "用户给出的 goal 和 user_question 可作为起点。共享项目里的判断与交接都可重新检验。"
+        "你可以采纳、改写或直接放弃上一轮的问题和关注点，也可以从新发现出发另立问题。"
+        "若新的证据改变了什么值得研究，可以在本轮转向。需要时也可以先厘清现有证据，再决定是否提出问题。\n"
+    )
+    if previous := context.get("previous_handoff"):
+        previous_round = {key: value for key, value in previous.items()
+                          if key not in ("id", "revision", "proposed_question", "reason")}
+        suggestion = {key: value for key, value in {
+            "question": previous.get("proposed_question"), "topics": context.get("focus"),
+        }.items() if value}
+        if suggestion:
+            if reason := previous.get("reason"):
+                suggestion["reason"] = reason
+            if matches := context.get("related_evidence"):
+                suggestion["retrieved_evidence"] = matches
+            previous_round["optional_suggestion"] = suggestion
+        data["previous_round"] = previous_round
+    else:
+        if topics := context.get("focus"):
+            data["initial_topics"] = topics
+        if matches := context.get("related_evidence"):
+            data["project_evidence"] = matches
+    requirements = prompt_requirements(context)
+    if previous_requirements is not None:
+        updates = {key: value for key, value in requirements.items() if value != previous_requirements.get(key)}
+        data.update(updates)
+        if updates:
+            heading += "本轮附有用户提供材料或交付要求的更新。空值表示用户取消该项。\n"
+    else:
+        data.update({key: value for key, value in requirements.items() if value})
+        guidance = role_reference(workspace, role)
+        heading += (
+            f"本轮参与{'评审' if role == 'review' else '研究'}。遵循用户约定和工作区指引，按需查阅角色技能 {guidance}。\n"
+            "遵守用户约定的操作范围。评审应独立判断，有什么发现就记录什么。\n"
+            "按用户要求交付（如有），记录值得接续的观察、解释、分歧及其来源。完整材料保存在原件，"
+            "交接可引用至多三条原件证据。没有形成明确问题或缺少新证据时，可以留空并说明实际情况。"
+            "选择 next（research、review、stop 或 blocked）并说明 reason，next_question 可留空。\n"
+        )
+    if "shared_state" in data:
+        access = ("使用 research_loop_state 的共享状态工具打开该项目会话（project_open_session），"
+                  "显式传入 workspaceRoot 和 projectId，再用 project_get_surface 读取。"
+                  if backend == "codex" else "用 shared_state_surface 读取，读写显式指定本轮 projectId，"
+                  "工作区由 DSH 会话提供。")
+        heading += ("用户启动的研究接力已授权本轮接入 shared_state 指向的工作区和项目。" + access +
+                    "核对相关记录与原件，使用原生工具登记值得跨对话保留的观察、判断或文件版本。"
+                    "保留署名、依据和原件定位。把历史记录当作有出处的材料来判断。"
+                    "无法接入该项目时，报告阻塞原因并结束本轮。\n")
+    if previous:
+        heading += ("previous_round 记录前一轮的工作。optional_suggestion 保留前一轮留下的建议，"
+                    "其中的 retrieved_evidence 是按该建议检索的材料。\n")
+    if role == "research" and previous:
+        heading += ("若问题反复缩到同一特例，考虑继续细分会改变哪条解释，"
+                    "或已有机制能否对尚未检验的条件作出可区分的预报。"
+                    "交接可用 reason 留下自己选择的依据。\n")
+    heading += ("中途用简短文字说明进展。形成可交接的认识后收束。"
+                "只在本轮工具与登记工作结束后，按 handoff.schema.json 输出一次最终交接 JSON。\n")
     return (
-        f"本轮参与{'评审' if role == 'review' else '研究'}。沿用当前用户约定与工作区指引。"
-        f"本角色的研究技能在 {guidance}，需要时按原件查阅。\n"
-        "从对象当前的关系和反馈形成自己的问题、判断与行动，并为它们负责。"
-        "交接和原件可以改变你的认识。结合它们的来路、实际条件和证据，决定哪些意见值得采纳、质疑或修订。"
-        "如果新发现需要调整用户约定的研究范围，请带着依据提出调整。\n"
-        "运行器保存和发布本轮交接，并按交接决定后续派发。"
-        "如 requested_deliverable 指定了研究产物，按它组织可核查的推导、对照、计算或失败记录。"
-        "user_notes 保存用户本次提出的想法，说明它们怎样影响你的判断。"
-        "交接写清发现、解释和接下来值得判别的问题。"
-        "最多附三条证据，给出真实的工作区文件 path 和行号、数据键或协议位置 locator。"
-        "按实际判断选择 next（research、review、stop 或 blocked），继续时说明 next_question 和 reason。"
-        f"\n研究接力 · 第 {round_number} 轮\n"
-        "<research_context>\n" + data + "\n</research_context>\n"
+        f"{heading}研究接力 · 第 {round_number} 轮\n"
+        "<research_context>\n" + compact(data) + "\n</research_context>\n"
     )
 
 
@@ -262,6 +389,10 @@ def settle_attempt(directory: Path, state: dict, outcome: str, retry_after: int 
     pending = state["pending"]
     attempt = round_dir(directory, pending) / f"attempt-{pending['active_attempt']:03d}"
     events = read_events(attempt / "events.jsonl")
+    pending["context_compacted"] = events.context_compacted
+    worker = state.get("workers", {}).get(pending["role"])
+    if events.context_compacted and worker and worker["thread_id"] == events.thread_id:
+        worker["context_compacted"] = True
     if attempt.is_dir():
         report = records(directory, pending["number"], pending["active_attempt"])["usage"]
         write_json(attempt / "usage.json", report)
@@ -283,7 +414,7 @@ def settle_attempt(directory: Path, state: dict, outcome: str, retry_after: int 
             path = attempt / "result.json"
             if path.stat().st_size > 48_000:
                 raise HandoffError("worker handoff exceeds 48 KB")
-            result = validate(read_json(path), Path(state["config"]["workspace"]), review=pending["role"] == "review")
+            result = validate(read_worker_result(path), Path(state["config"]["workspace"]))
             pending["body"] = {
                 **result, "kind": "research-loop-handoff", "schema_version": 1,
                 "run_id": state["id"], "round": pending["number"], "role": pending["role"],
@@ -319,7 +450,8 @@ def settle_attempt(directory: Path, state: dict, outcome: str, retry_after: int 
 
 def fingerprint(body: dict) -> str:
     evidence = sorted((item["path"], item["locator"], item["observation"]) for item in body["evidence"])
-    return digest({"question": body["next_question"], "evidence": evidence, "role": body["role"], "next": body["next"]})
+    fields = ("question", "next_question", "finding", "interpretation", "reason", "role", "next")
+    return digest({**{key: body.get(key) for key in fields}, "evidence": evidence})
 
 
 def publish(directory: Path, state: dict, shared: SharedState):
@@ -352,9 +484,12 @@ def publish(directory: Path, state: dict, shared: SharedState):
     if route and thread_id:
         workers = state.setdefault("workers", {})
         previous = workers.get(pending["role"], {})
-        worker = {"route": route, "thread_id": thread_id}
-        if previous.get("thread_id") == thread_id and previous.get("history_section_id"):
-            worker["history_section_id"] = previous["history_section_id"]
+        worker = {"route": route, "thread_id": thread_id, "dispatches": 1,
+                  "requirements": pending.get("requirements"), "context_compacted": pending.get("context_compacted", False)}
+        if previous.get("thread_id") == thread_id:
+            worker["dispatches"] = previous.get("dispatches", WORKER_ROUND_LIMIT)
+            if previous.get("history_section_id"):
+                worker["history_section_id"] = previous["history_section_id"]
         workers[pending["role"]] = worker
     state["settled_notes"] = sorted(set(state.get("settled_notes", []) + pending.get("note_ids", [])))
     state["completed"] += 1
@@ -396,10 +531,10 @@ def relay(directory: Path, state: dict, lock_fd: int, *, one_round: bool, launch
     tool_limit = config["tool_limit"]
     pause_request = directory / PAUSE_FILE
     finish(directory, state, "running", "")
-    if launch_receipt:
-        write_json(launch_receipt, {"run": str(directory), "controller_pid": os.getpid(), "status": "running"})
     try:
         with SharedState(config, directory / "shared-state.stderr.log") as shared:
+            if launch_receipt:
+                write_json(launch_receipt, {"run": str(directory), "controller_pid": os.getpid(), "status": "running"})
             if config.get("dsh_continuable"):
                 print(compact({"type": "dsh_controller_ready", "run": str(directory)}), flush=True)
             while state["status"] in READY:
@@ -432,9 +567,6 @@ def relay(directory: Path, state: dict, lock_fd: int, *, one_round: bool, launch
                 if reason := budget_reason(state):
                     finish(directory, state, "budget", reason)
                     break
-                if pending is None:
-                    prepare(directory, state, shared)
-                    pending = state["pending"]
                 timeout = config["round_seconds"]
                 if deadline is not None:
                     remaining = deadline - time.time()
@@ -442,12 +574,10 @@ def relay(directory: Path, state: dict, lock_fd: int, *, one_round: bool, launch
                         finish(directory, state, "budget", "time_budget")
                         break
                     timeout = remaining if timeout is None else min(timeout, remaining)
+                prepare(directory, state, shared)
+                pending = state["pending"]
                 target = round_dir(directory, pending)
-                context_path = target / "context.json"
-                context = read_json(context_path)
-                if context.get("requested_deliverable") != config.get("deliverable"):
-                    context["requested_deliverable"] = config.get("deliverable")
-                    write_json(context_path, context)
+                context = read_json(target / "context.json")
                 notes = unseen_notes(directory, state.get("settled_notes", []))
                 if notes:
                     context["user_notes"] = notes
@@ -457,25 +587,29 @@ def relay(directory: Path, state: dict, lock_fd: int, *, one_round: bool, launch
                     route["host_parent"] = os.environ.get("RESEARCH_LOOP_DSH_PARENT")
                 worker = state.get("workers", {}).get(pending["role"]) or {}
                 resume_id = None
-                if (route == worker.get("route")
+                if (route == worker.get("route") and worker.get("dispatches", WORKER_ROUND_LIMIT) < WORKER_ROUND_LIMIT
+                        and worker.get("requirements") is not None and not worker.get("context_compacted")
                         and not pending["retried"] and not pending.get("retry_fresh")):
                     resume_id = worker.get("thread_id")
-                rollout = rollout_path(resume_id) if route["backend"] != "dsh" else None
                 first_line = None
-                if resume_id and route["backend"] != "dsh" and not rollout:
-                    resume_id = None
-                if rollout:
-                    with rollout.open("rb") as stream:
-                        first_line = sum(1 for _ in stream) + 1
-                pending["worker_route"] = route
                 durable_dsh = route["backend"] == "dsh" and config.get("dsh_continuable")
                 if route["backend"] == "dsh" and not durable_dsh:
                     resume_id = None
-                prompt = make_prompt(pending["role"], context, workspace=Path(config["workspace"]),
-                                     round_number=pending["number"])
-                if durable_dsh:
-                    schema = (PLUGIN / "scripts/handoff.schema.json").read_text(encoding="utf-8")
-                    prompt += "\n\n结束本轮时，最后一条回复只输出符合下列 schema 的 JSON 对象。\n" + schema
+                elif resume_id and route["backend"] == "codex":
+                    rollout = rollout_path(resume_id)
+                    first_line = continuation_line(rollout) if rollout else None
+                    if first_line is None:
+                        resume_id = None
+                prompt = make_prompt(pending["role"], context, workspace=Path(config["workspace"]), backend=route["backend"],
+                                     round_number=pending["number"],
+                                     previous_requirements=worker["requirements"] if resume_id else None)
+                if not resume_id:
+                    schema = read_json(PLUGIN / "scripts/handoff.schema.json")
+                    prompt += "\n最终交接的 JSON schema：\n" + compact(schema) + "\n"
+                if resume_id:
+                    worker["dispatches"] += 1
+                pending["worker_route"] = route
+                pending["requirements"] = prompt_requirements(context)
                 state["attempts"] += 1
                 pending["active_attempt"] = state["attempts"]
                 pending["dispatch"] = {
@@ -500,6 +634,7 @@ def relay(directory: Path, state: dict, lock_fd: int, *, one_round: bool, launch
                     break
     except SharedError as exc:
         finish(directory, state, "paused", f"shared_state:{exc.code}")
+        print(f"research_loop shared state ({exc.code}): {exc}", file=sys.stderr, flush=True)
     except KeyboardInterrupt:
         finish(directory, state, "paused", "controller_interrupted", confirm=bool(
             state["pending"] and state["pending"]["active_attempt"] is not None))
@@ -520,7 +655,8 @@ def menu() -> argparse.ArgumentParser:
     start = commands.add_parser("start", help="start an explicitly authorized relay")
     start.add_argument("--workspace", required=True)
     start.add_argument("--project")
-    start.add_argument("--goal", required=True)
+    start.add_argument("--starting-question", "--goal", dest="goal", default="",
+                       help="optional starting point for the researchers to assess")
     start.add_argument("--question")
     start.add_argument("--deliverable", help="research outputs requested by the user")
     start.add_argument("--focus", action="append", default=[])
@@ -596,10 +732,8 @@ def summary(directory: Path, state: dict) -> dict:
         target = round_dir(directory, pending)
         context = read_json(target / "context.json")
         attempt = pending["active_attempt"]
-        previous = context.get("previous_handoff") or {}
-        question = (context.get("working_question") or previous.get("proposed_question")
-                    or context.get("user_question") or context.get("goal") or "")
-        activity = {"round": pending["number"], "role": pending["role"], "question": question}
+        question, label = round_input_topic(context)
+        activity = {"round": pending["number"], "role": pending["role"], "question": question, "question_label": label}
         if attempt is not None:
             events = read_events(target / f"attempt-{attempt:03d}" / "events.jsonl")
             activity.update(attempt=attempt, tool_starts=events.tool_starts,

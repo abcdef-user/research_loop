@@ -1,20 +1,28 @@
-# research_loop
+# Research Loop
 
-research_loop 让研究者持续处理同一个问题，并保留每轮的工作记录和证据。研究和评审各有工作会话。角色与模型设置一致且原会话可恢复时，后续轮次可以接着使用同一会话。控制器负责派发和保存交接，你可以直接打开历史，并把新想法交给后续轮次。
+在 Codex 或 DeepSeek Harness 中接续研究，保留每轮的判断、证据和原始工作记录。
 
 ## 下载与安装
 
-- **Codex · Windows x64**。先安装 Codex，再双击安装包。重启 Codex，在新对话选择 `research_loop` 或输入 `$research-loop:research-loop`。[下载 Windows 安装包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.2/research-loop-Setup-v0.6.2-windows-x64.exe)
-- **Codex · Linux / WSL**。解压便携包，在解压目录执行 `python3 install.py`，再重启 Codex。需要 Python 3.10+ 和 Node.js 24.2+。[下载便携包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.2/research-loop-v0.6.2-portable.zip)
-- **DeepSeek Harness**。解压同一便携包，执行 `python3 install.py --dsh-only`，再按下文配置适配器。[下载便携包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.2/research-loop-v0.6.2-portable.zip)
+**[下载 Windows x64 安装包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.3/research-loop-Setup-v0.6.3-windows-x64.exe)** · **[下载便携 ZIP](https://github.com/abcdef-user/research_loop/releases/download/v0.6.3/research-loop-v0.6.3-portable.zip)** · [最新发布与 SHA-256](https://github.com/abcdef-user/research_loop/releases/latest)
 
-Windows 安装包内置 Python、Node.js 和共享状态服务，支持按当前用户安装。Windows 安装包未做代码签名。[发布说明与 SHA-256](https://github.com/abcdef-user/research_loop/releases/tag/v0.6.2)
+| 环境 | 安装步骤 |
+| --- | --- |
+| **Codex · Windows x64** | 先安装 Codex。下载并双击 `.exe`，按提示安装，重启 Codex。以当前用户安装，包内含 Python、Node.js 和共享状态服务。安装程序未签名。 |
+| **Codex · Linux / WSL** | 解压便携包，在解压目录运行 `python3 install.py`，然后重启 Codex。需要 Python 3.10+ 和 Node.js 24.2+。 |
+| **DeepSeek Harness** | 解压便携包，在解压目录运行 `python3 install.py --dsh-only`（Windows 用 `python`），然后配置下文的 DSH 适配器和共享状态。需要 Python 3.10+ 和 Node.js 24.2+。 |
+
+## 每轮怎样派发
+
+- **从项目出发。** 起始问题可留空。新一轮会重新读取共享项目，整理项目入口、近期判断和相关证据。上一轮建议是本轮可采用、修订或搁置的线索。
+- **接着做或换一个会话。** 研究和评审各有工作会话。同一角色和模型设置下，一个工作会话最多派发三轮，检测到上下文压缩时提前轮换。新会话用项目资料和已发布的交接接续。
+- **把变化带进下一轮。** 复用会话时，派发携带新的用户想法和变更过的材料或交付要求。可在本机历史里查看每轮实际收到的提示。
 
 ## Codex · Windows / WSL
 
-在 Codex 输入 `$research-loop:research-loop` 并提供明确的研究目标。通过命令行启动时，也可以用 `--question` 补充一个具体的起始问题。选择器先选完整模型 ID，再选推理强度。独立控制器在后台推进，启动时返回运行目录。换路由或调整产物要求时，在同一目录恢复。
+在 Codex 新对话选择 `research_loop`，或输入 `$research-loop:research-loop`。确认研究工作区和操作范围后，可以给一个起始问题，也可以直接从项目开始。选择器先选完整模型 ID，再选推理强度。独立控制器在后台推进，启动时返回运行目录。换模型设置或调整产物要求时，在同一目录恢复。
 
-安装仓库中的独立插件 [研究控制台](https://github.com/abcdef-user/research_loop/blob/v0.6.2/research-control/README.md) 后，可以在 Codex 或 DSH 内打开本地网页，从网页启动和控制研究，并按轮查看原始对话、工具活动及逐请求用量。
+安装仓库中的独立插件 [研究控制台](https://github.com/abcdef-user/research_loop/blob/v0.6.3/research-control/README.md) 后，可以在 Codex 或 DSH 内打开本地网页，从网页启动和控制研究，并按轮查看原始对话、工具活动及逐请求用量。
 
 在 Research Loop 源码目录运行历史浏览器，传入要查看的研究工作区。安装包用户也可用安装回执里 `plugin` 目录下的 `scripts/research_loop.py`。使用编号打开任务，输入轮号或 `轮号 尝试号`。任务页按 `n` 提交想法。下一次派发读取新想法，交接发布后记为已处理。活动中的轮次也能打开。
 
@@ -32,7 +40,7 @@ Codex 桌面端可把已有工作会话收在同一个原生历史分组。在�
 
 ## DSH · Desktop / Web
 
-在 DSH 的模型选择器中选提供商、模型和强度，输入 `/research-loop <研究任务>` 启动。下列命令由适配器直接执行。
+在启用了共享状态的 DSH 会话中选提供商、模型和强度，输入 `/research-loop` 启动。命令后可加起始问题。下列命令由适配器直接执行。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -51,7 +59,7 @@ Codex 桌面端可把已有工作会话收在同一个原生历史分组。在�
 
 ## 共享状态与宿主配置
 
-控制器在准备新一轮时读取共享状态，将相关证据、上一轮交接和原件入口交给工作会话。重试沿用该轮的证据快照。选择继续研究或发起评审时，交接需要给出可追溯的证据和具体的下一问题。完整分析、计算和材料留在原件。共享状态保留各轮判断、署名、证据位置和精简的发布回执。
+控制器在派发前读取共享状态，核对上一轮已发布的交接，并将相关证据和原件入口交给工作会话。工作会话可直接用宿主的共享状态工具核对或登记。交接记录已形成的判断和证据，可以暂留下一问题。研究的完整分析、计算和材料保存在原件。
 
 如果当前宿主已有兼容的 Project Shared State，研究接力优先使用它的服务和数据库。否则，安装器使用随包提供的服务和本机用户目录。也可用 `--state-server`、`--state-root` 和 `--node` 显式指定运行配置。
 
@@ -63,6 +71,8 @@ codex plugin add research-loop@research-loop-local
 ```
 
 DSH 的 `--dsh-only` 安装会输出 `plugin` 和 `python` 的绝对路径。把该插件目录下的 `dsh/research-loop.mjs` 加到 Web 或 Desktop 的 profile 配置中，并填入相应文件 URL 和 Python 可执行文件。可选配置 `project` 用于选择项目标识，默认是 `review`。
+
+同时在同一 profile 安装 [Project Shared State 的 DSH 适配器](https://github.com/abcdef-user/project-shared-state/tree/main/dsh)。将其 `dataRoot` 指向 Research Loop 使用的共享状态目录。使用随包服务时，取安装回执的 `state_root`。配置后重启 DSH，在发起接力的会话运行 `/shared on`，确认共享状态工具已启用。使用独立工作会话时，该 profile 也须向工作会话提供共享状态工具。
 
 ```yaml
 - insert:
@@ -78,10 +88,10 @@ DSH 的 `--dsh-only` 安装会输出 `plugin` 和 `python` 的绝对路径。把
 下面的命令可以用于维护和诊断。预览会读取共享状态并保存本地检查点，模型调用数为零。`--source` 可以重复给出，适合保留较旧的原件入口。
 
 ```text
-python -B scripts/research_loop.py start --workspace "<已有的研究目录>" --goal "<明确的研究目标>" --dry-run
+python -B scripts/research_loop.py start --workspace "<已有的研究目录>" --dry-run
 ```
 
-预览返回的 `run` 是运行目录，默认在工作区 `.research-loop/<运行 ID>`。用返回的绝对路径替换下列示例里的占位文本。直接启动时省略 `--dry-run`。`--goal` 是必填的研究目标。运行器接受终端中断，随后可从已保存的检查点恢复。
+预览返回的 `run` 是运行目录，默认在工作区 `.research-loop/<运行 ID>`。用返回的绝对路径替换下列示例里的占位文本。直接启动时省略 `--dry-run`。可追加 `--starting-question "<起始问题>"`，旧命令中的 `--goal` 也可继续使用。运行器接受终端中断，随后可从已保存的检查点恢复。
 
 ```bash
 python -B scripts/research_loop.py view --run '<运行目录>'

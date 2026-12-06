@@ -55,7 +55,7 @@ def browse(workspace):
         while True:
             view = workspace_history(workspace, page)
             for index, run in enumerate(view["runs"], 1):
-                print(f"{index}. {run['goal']}  [{run['status']}，{run['completed_rounds']} 轮]")
+                print(f"{index}. {run['goal'] or '开放研究接力'}  [{run['status']}，{run['completed_rounds']} 轮]")
             if not view["runs"]:
                 print("当前工作区没有研究接力任务。")
                 return

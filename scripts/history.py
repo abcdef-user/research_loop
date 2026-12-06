@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 from codex_worker import read_events
-from handoff import HandoffError, read_json
+from handoff import HandoffError, read_json, read_worker_result
 
 
 RUN_ID = re.compile(r"[0-9a-f]{32}")
@@ -14,7 +14,7 @@ PAGE_SIZE = 10
 
 def run_header(directory, state):
     return {
-        "run": str(directory), "run_id": state["id"], "goal": state["config"]["goal"],
+        "run": str(directory), "run_id": state["id"], "goal": state["config"].get("goal") or "",
         "status": state["status"], "reason": state["reason"], "completed_rounds": state["completed"],
     }
 
@@ -56,7 +56,7 @@ def published_round(directory, state, number, *, detail):
     try:
         if result is None:
             raise FileNotFoundError
-        body = read_json(result)
+        body = read_worker_result(result)
         if not isinstance(body, dict) or not isinstance(body.get("question"), str):
             raise HandoffError("missing round question")
         context = read_json(target / "context.json")
@@ -91,12 +91,12 @@ def history_text(value):
     if "runs" in value:
         lines = [f"研究接力历史（共 {value['total_runs']} 项任务）"]
         for run in value["runs"]:
-            lines.append(f"- {run['goal']}（{statuses.get(run['status'], run['status'])}，"
+            lines.append(f"- {run['goal'] or '开放研究接力'}（{statuses.get(run['status'], run['status'])}，"
                          f"已发布 {run['completed_rounds']} 轮） `{run['run_id']}`")
         if not value["runs"]:
             lines.append("本页没有任务。")
     else:
-        lines = [f"{value['goal']}（{statuses.get(value['status'], value['status'])}，"
+        lines = [f"{value['goal'] or '开放研究接力'}（{statuses.get(value['status'], value['status'])}，"
                  f"已发布 {value['completed_rounds']} 轮）"]
         if not value["rounds"]:
             lines.append("本页没有已发布的轮次。")
@@ -105,7 +105,8 @@ def history_text(value):
             if item.get("unavailable"):
                 lines.append(f"- {heading}的交接文件无法读取。")
                 continue
-            lines.append(f"- {heading} · {roles.get(item.get('role'), '交接')} · {item['question']}")
+            topic = f" · {item['question']}" if item['question'] else ""
+            lines.append(f"- {heading} · {roles.get(item.get('role'), '交接')}{topic}")
             if item.get("finding"):
                 lines.append(f"  - 发现：{item['finding']}")
             if value["detail"]:
