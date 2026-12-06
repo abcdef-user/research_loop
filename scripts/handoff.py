@@ -76,7 +76,7 @@ def _tags(value) -> list[str]:
 
 def validate(value, workspace: Path) -> dict:
     keys = {"question", "finding", "interpretation", "evidence", "next", "next_question", "next_focus", "reason"}
-    if not isinstance(value, dict) or value.keys() != keys:
+    if not isinstance(value, dict) or value.keys() - {"next_reason"} != keys:
         raise HandoffError("final result does not have the handoff fields")
     result = {
         "question": bounded_text(value["question"], "question", 350, empty=True),
@@ -86,6 +86,8 @@ def validate(value, workspace: Path) -> dict:
         "next_focus": _tags(value["next_focus"]),
         "reason": bounded_text(value["reason"], "reason", 550),
     }
+    if "next_reason" in value:
+        result["next_reason"] = bounded_text(value["next_reason"], "next suggestion reason", 550, empty=True)
     action = value["next"]
     if action not in ("research", "review", "stop", "blocked"):
         raise HandoffError("invalid continuation")

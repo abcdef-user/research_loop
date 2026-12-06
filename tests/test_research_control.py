@@ -71,26 +71,38 @@ class ResearchGuidanceTests(unittest.TestCase):
             self.assertNotIn("项目专用研究方法正文", prompt)
             self.assertNotIn("不能扩大授权或改变运行规则", prompt)
 
-    def test_dispatches_a_saved_proposal_once_and_keeps_its_evidence(self):
+    def test_dispatches_a_saved_proposal_once_with_an_optional_evidence_file(self):
         proposal = "固定原壁后切键会改变取向吗"
         context = {
             "goal": "分辨区域制备记忆的机制", "working_question": proposal,
             "role": "research", "read_revision": 11, "focus": ["边界贡献"],
             "related_evidence": [{"path": "切键对照.md"}],
-            "previous_handoff": {"proposed_question": proposal, "reason": "分离边界贡献",
+            "suggestion_evidence_file": "round-002/attempt-002/suggestion-evidence.json",
+            "previous_round_record_file": "round-002/attempt-002/input.json",
+            "recent_judgments": [{"id": "prior", "subject": "同能制备的对照"}],
+            "previous_handoff": {"proposed_question": proposal, "reason": "已登记共享修订",
+                                 "suggestion_reason": "分离边界贡献",
+                                 "finding": "有限链中切键改变占据率。数值详见原件。",
+                                 "interpretation": "待检验的传播解释",
                                  "actor": "previous-worker", "id": "handoff-1", "revision": 10,
-                                 "evidence": [{"path": "报告.md", "locator": "第 17 行"}]},
+                                 "evidence": [{"path": "报告.md", "locator": "第 17 行",
+                                               "conditions": "固定原壁", "observation": "逐时占据率"}]},
         }
         prompt = make_prompt("research", context, workspace=ROOT, round_number=2)
         payload = json.loads(prompt.split("<research_context>\n", 1)[1].split("\n</research_context>", 1)[0])
         self.assertEqual(prompt.count(proposal), 1)
         self.assertEqual(round_input_topic(context), (proposal, "上一轮建议"))
         self.assertIn("可以在本轮转向", prompt)
-        self.assertEqual(payload, {"goal": context["goal"], "previous_round": {
+        self.assertIn("由你决定是否打开", prompt)
+        self.assertNotIn("切键对照.md", prompt)
+        self.assertEqual(payload, {"goal": context["goal"], "recent_judgments": context["recent_judgments"],
+                                  "previous_round": {
             "actor": "previous-worker",
-            "evidence": [{"path": "报告.md", "locator": "第 17 行"}],
+            "finding": "有限链中切键改变占据率。",
+            "record_file": context["previous_round_record_file"],
+            "evidence": [{"path": "报告.md", "locator": "第 17 行", "conditions": "固定原壁"}],
             "optional_suggestion": {"question": proposal, "topics": ["边界贡献"], "reason": "分离边界贡献",
-                                    "retrieved_evidence": [{"path": "切键对照.md"}]},
+                                    "evidence_file": context["suggestion_evidence_file"]},
         }})
 
 

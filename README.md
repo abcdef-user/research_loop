@@ -4,7 +4,7 @@
 
 ## 下载与安装
 
-**[下载 Windows x64 安装包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.3/research-loop-Setup-v0.6.3-windows-x64.exe)** · **[下载便携 ZIP](https://github.com/abcdef-user/research_loop/releases/download/v0.6.3/research-loop-v0.6.3-portable.zip)** · [最新发布与 SHA-256](https://github.com/abcdef-user/research_loop/releases/latest)
+**[下载 Windows x64 安装包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.4/research-loop-Setup-v0.6.4-windows-x64.exe)** · **[下载便携 ZIP](https://github.com/abcdef-user/research_loop/releases/download/v0.6.4/research-loop-v0.6.4-portable.zip)** · [最新发布与 SHA-256](https://github.com/abcdef-user/research_loop/releases/latest)
 
 | 环境 | 安装步骤 |
 | --- | --- |
@@ -15,6 +15,7 @@
 ## 每轮怎样派发
 
 - **从项目出发。** 起始问题可留空。新一轮会重新读取共享项目，整理项目入口、近期判断和相关证据。上一轮建议是本轮可采用、修订或搁置的线索。
+- **按需查阅交接。** 派发提示附上上一轮发现的首句、证据位置和建议追问的理由。完整解释和证据可从本轮输入记录查阅。按上一轮建议检索到的材料另有文件入口，近期判断正文可按 ID 到共享状态查阅。
 - **接着做或换一个会话。** 研究和评审各有工作会话。同一角色和模型设置下，一个工作会话最多派发三轮，检测到上下文压缩时提前轮换。新会话用项目资料和已发布的交接接续。
 - **把变化带进下一轮。** 复用会话时，派发携带新的用户想法和变更过的材料或交付要求。可在本机历史里查看每轮实际收到的提示。
 
@@ -22,7 +23,7 @@
 
 在 Codex 新对话选择 `research_loop`，或输入 `$research-loop:research-loop`。确认研究工作区和操作范围后，可以给一个起始问题，也可以直接从项目开始。选择器先选完整模型 ID，再选推理强度。独立控制器在后台推进，启动时返回运行目录。换模型设置或调整产物要求时，在同一目录恢复。
 
-安装仓库中的独立插件 [研究控制台](https://github.com/abcdef-user/research_loop/blob/v0.6.3/research-control/README.md) 后，可以在 Codex 或 DSH 内打开本地网页，从网页启动和控制研究，并按轮查看原始对话、工具活动及逐请求用量。
+安装仓库中的独立插件 [研究控制台](https://github.com/abcdef-user/research_loop/blob/v0.6.4/research-control/README.md) 后，可以在 Codex 或 DSH 内打开本地网页，从网页启动和控制研究，并按轮查看原始对话、工具活动及逐请求用量。
 
 在 Research Loop 源码目录运行历史浏览器，传入要查看的研究工作区。安装包用户也可用安装回执里 `plugin` 目录下的 `scripts/research_loop.py`。使用编号打开任务，输入轮号或 `轮号 尝试号`。任务页按 `n` 提交想法。下一次派发读取新想法，交接发布后记为已处理。活动中的轮次也能打开。
 

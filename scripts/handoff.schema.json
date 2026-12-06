@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["question", "finding", "interpretation", "evidence", "next", "next_question", "next_focus", "reason"],
+  "required": ["question", "finding", "interpretation", "evidence", "next", "next_question", "next_focus", "reason", "next_reason"],
   "properties": {
     "question": {"type": "string"},
     "finding": {"type": "string"},
@@ -25,6 +25,7 @@
     "next": {"type": "string", "enum": ["research", "review", "stop", "blocked"]},
     "next_question": {"type": "string"},
     "next_focus": {"type": "array", "items": {"type": "string"}},
-    "reason": {"type": "string"}
+    "reason": {"type": "string"},
+    "next_reason": {"type": "string"}
   }
 }

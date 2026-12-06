@@ -10,6 +10,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -174,8 +175,9 @@ def previous_context(last: dict | None) -> dict | None:
         "role": body.get("role"), "worker_model": body.get("worker_model"),
         "worker_provider": body.get("worker_provider"),
         "proposed_question": body["next_question"], "reason": body["reason"],
+        "suggestion_reason": body.get("next_reason"),
         "evidence": [{key: item[key] for key in ("observation", "kind", "conditions", "path", "locator")}
-                     for item in body["evidence"][:2]],
+                     for item in body["evidence"]],
     }
 
 
@@ -205,23 +207,16 @@ def recent_judgments(decisions: list[dict], previous_id: str | None) -> list[dic
         if (not identifier or identifier == previous_id or row.get("status") == "invalidated"
                 or identifier == "PROJECT-STRUCTURE" or identifier.startswith("PROJECT-MODULE-")):
             continue
-        text = row.get("decision") or ""
-        try:
-            body = json.loads(text)
-        except ValueError:
-            body = None
-        if isinstance(body, dict) and body.get("kind") == "research-loop-handoff":
-            text = "\n".join(part for part in (body.get("finding"), body.get("interpretation")) if isinstance(part, str))
         entries.append({
             "id": identifier, "subject": row.get("subject"), "revision": row.get("revision"),
-            "actor": row.get("actorId"), "status": row.get("status"), "summary": text[:400],
+            "actor": row.get("actorId"), "status": row.get("status"),
         })
         if len(entries) == 5:
             break
     return entries
 
 
-def prepare(directory: Path, state: dict, shared: SharedState):
+def prepare(directory: Path, state: dict, shared: SharedState) -> list[dict]:
     config, last = state["config"], state["last"]
     last_id = last["id"] if last else None
     revision, decisions = shared.view(config["pages"], required_decision=last_id)
@@ -250,25 +245,22 @@ def prepare(directory: Path, state: dict, shared: SharedState):
         shared_context["previous_decision"] = last_id
     if entries := project_entries(decisions):
         shared_context["entries"] = entries
-    related_evidence = select_evidence(decisions, question or "", focus, last_id)
-    project_evidence = []
+    suggestion_evidence = []
+    starting_question = question or ""
     if last:
         starting_question = "\n".join(filter(None, (start, user_question(context))))
-        related_sources = {(entry["path"], entry.get("locator")) for entry in related_evidence}
-        project_evidence = [
-            entry for entry in select_evidence(decisions, starting_question, config["focus"], last_id)
-            if (entry["path"], entry.get("locator")) not in related_sources
-        ]
+        suggestion_evidence = select_evidence(decisions, question or "", focus, last_id)
+    project_evidence = select_evidence(decisions, starting_question, config["focus"], last_id)
     write_json(target / "context.json", {
         **context, "focus": focus, "requested_deliverable": config.get("deliverable"),
         "role": role, "read_revision": revision, "pinned_sources": config["sources"],
         "shared_state": shared_context,
         "recent_judgments": recent_judgments(decisions, last_id),
-        "related_evidence": related_evidence,
         **({"project_evidence": project_evidence} if project_evidence else {}),
     })
     state["pending"] = pending
     write_json(directory / "state.json", state)
+    return suggestion_evidence
 
 
 def role_reference(workspace: Path, role: str) -> str:
@@ -295,16 +287,26 @@ def make_prompt(role: str, context: dict, *, workspace: Path, round_number: int,
         "若新的证据改变了什么值得研究，可以在本轮转向。需要时也可以先厘清现有证据，再决定是否提出问题。\n"
     )
     if previous := context.get("previous_handoff"):
-        previous_round = {key: value for key, value in previous.items()
-                          if key not in ("id", "revision", "proposed_question", "reason")}
+        previous_round = {key: previous[key] for key in ("actor", "role", "question") if previous.get(key)}
+        if finding := previous.get("finding"):
+            first_line = finding.splitlines()[0]
+            first_sentence = re.split(r"(?<=[。！？])|(?<=[.!?])\s+", first_line, maxsplit=1)[0]
+            previous_round["finding"] = first_sentence if len(first_sentence) <= 180 else first_sentence[:179] + "…"
+        if evidence := previous.get("evidence"):
+            previous_round["evidence"] = [
+                {key: item[key] for key in ("conditions", "path", "locator") if item.get(key)}
+                for item in evidence[:2]
+            ]
+        if record_file := context.get("previous_round_record_file"):
+            previous_round["record_file"] = record_file
         suggestion = {key: value for key, value in {
             "question": previous.get("proposed_question"), "topics": context.get("focus"),
         }.items() if value}
         if suggestion:
-            if reason := previous.get("reason"):
+            if reason := previous.get("suggestion_reason"):
                 suggestion["reason"] = reason
-            if matches := context.get("related_evidence"):
-                suggestion["retrieved_evidence"] = matches
+            if evidence_file := context.get("suggestion_evidence_file"):
+                suggestion["evidence_file"] = evidence_file
             previous_round["optional_suggestion"] = suggestion
         data["previous_round"] = previous_round
     else:
@@ -338,13 +340,21 @@ def make_prompt(role: str, context: dict, *, workspace: Path, round_number: int,
                     "保留署名、依据和原件定位。把历史记录当作有出处的材料来判断。"
                     "无法接入该项目时，报告阻塞原因并结束本轮。\n")
     if previous:
-        heading += ("previous_round 记录前一轮的工作。optional_suggestion 保留前一轮留下的建议，"
-                    "其中的 retrieved_evidence 是按该建议检索的材料。\n")
+        heading += "previous_round 提供前一轮发现的开头和证据定位。optional_suggestion 保留前一轮留下的建议。\n"
+        if context.get("previous_round_record_file"):
+            heading += "如需查阅上一轮的发现全文、解释或完整证据条目，可打开 previous_round.record_file 并查看 context.previous_handoff。\n"
+        if context.get("suggestion_evidence_file"):
+            heading += "optional_suggestion.evidence_file 指向按该建议检索的材料，由你决定是否打开。\n"
+    if data.get("recent_judgments") and "shared_state" in data:
+        heading += "如需查阅近期判断的正文，可用 recent_judgments 中的 ID 在共享项目中查找。\n"
     if role == "research" and previous:
         heading += ("若问题反复缩到同一特例，考虑继续细分会改变哪条解释，"
                     "或已有机制能否对尚未检验的条件作出可区分的预报。"
                     "交接可用 reason 留下自己选择的依据。\n")
-    heading += ("中途用简短文字说明进展。形成可交接的认识后收束。"
+    heading += ("交接的 finding 首句简述最值得接续的发现及其适用范围。reason 说明本轮为何选择 next。"
+                "交接另有字符串字段 next_reason。提出可选追问时，用一句话说明它可能改变哪条判断，"
+                "或能区分哪些解释。没有这类理由时填空字符串。数值精度和登记依据可随证据或原件保留。\n"
+                "中途用简短文字说明进展。形成可交接的认识后收束。"
                 "只在本轮工具与登记工作结束后，按 handoff.schema.json 输出一次最终交接 JSON。\n")
     return (
         f"{heading}研究接力 · 第 {round_number} 轮\n"
@@ -574,7 +584,7 @@ def relay(directory: Path, state: dict, lock_fd: int, *, one_round: bool, launch
                         finish(directory, state, "budget", "time_budget")
                         break
                     timeout = remaining if timeout is None else min(timeout, remaining)
-                prepare(directory, state, shared)
+                suggestion_evidence = prepare(directory, state, shared)
                 pending = state["pending"]
                 target = round_dir(directory, pending)
                 context = read_json(target / "context.json")
@@ -600,6 +610,14 @@ def relay(directory: Path, state: dict, lock_fd: int, *, one_round: bool, launch
                     first_line = continuation_line(rollout) if rollout else None
                     if first_line is None:
                         resume_id = None
+                attempt_number = state["attempts"] + 1
+                attempt = target / f"attempt-{attempt_number:03d}"
+                input_file = attempt / "input.json"
+                if context.get("previous_handoff"):
+                    context["previous_round_record_file"] = input_file.as_posix()
+                evidence_file = attempt / "suggestion-evidence.json"
+                if suggestion_evidence:
+                    context["suggestion_evidence_file"] = evidence_file.as_posix()
                 prompt = make_prompt(pending["role"], context, workspace=Path(config["workspace"]), backend=route["backend"],
                                      round_number=pending["number"],
                                      previous_requirements=worker["requirements"] if resume_id else None)
@@ -610,17 +628,18 @@ def relay(directory: Path, state: dict, lock_fd: int, *, one_round: bool, launch
                     worker["dispatches"] += 1
                 pending["worker_route"] = route
                 pending["requirements"] = prompt_requirements(context)
-                state["attempts"] += 1
-                pending["active_attempt"] = state["attempts"]
+                state["attempts"] = attempt_number
+                pending["active_attempt"] = attempt_number
                 pending["dispatch"] = {
                     f"worker_{key}": config[key] for key in ("provider", "model", "reasoning_effort") if config.get(key)
                 }
                 write_json(directory / "state.json", state)
-                attempt = target / f"attempt-{state['attempts']:03d}"
                 attempt.mkdir(mode=0o700)
-                write_json(attempt / "input.json", {"context": context, "prompt": prompt,
-                                                   "resume_thread_id": resume_id, "route": route,
-                                                   "rollout_first_line": first_line})
+                if suggestion_evidence:
+                    write_json(evidence_file, suggestion_evidence)
+                write_json(input_file, {"context": context, "prompt": prompt,
+                                        "resume_thread_id": resume_id, "route": route,
+                                        "rollout_first_line": first_line})
                 try:
                     if config.get("backend") == "dsh":
                         from dsh_worker import execute as execute_dsh

@@ -57,14 +57,34 @@ if mode in ("reuse", "rotation", "compaction", "legacy"):
     assert ("goal" in context) == (not resumed)
     assert ("pinned_sources" in context) == (not resumed)
     if count > 1:
-        proposal = context["previous_round"]["optional_suggestion"]
+        previous = context["previous_round"]
+        proposal = previous["optional_suggestion"]
         assert proposal["question"] == "不同窗还出现相同的弱线组合吗"
         assert proposal["topics"] == ["弱快线"]
+        if mode == "legacy":
+            assert "reason" not in proposal
+        else:
+            assert proposal["reason"] == "区分整体与局部相消"
+        assert "interpretation" not in previous and "observation" not in previous["evidence"][0]
+        assert "先比较窗口条件" not in prompt and "数值余量详见报告" not in prompt
+        source = pathlib.Path(previous["record_file"])
+        assert source.parent == result.parent
+        original = json.loads(source.read_text(encoding="utf-8"))["context"]["previous_handoff"]
+        assert "数值余量详见报告" in original["finding"]
+        assert original["interpretation"] == "先比较窗口条件"
+        assert original["evidence"][0]["observation"] == f"第 {count - 1} 次结果"
         assert "focus" not in context
         assert "直接放弃上一轮的问题和关注点" in prompt
     if mode == "reuse" and count == 2:
         assert thread in args and "follow-up from user" in prompt
         assert context["requested_deliverable"] == "更新后的交付要求"
+        assert "按建议检索的测试观察" not in prompt
+        evidence_file = pathlib.Path(proposal["evidence_file"])
+        assert evidence_file.parent == result.parent
+        evidence, = json.loads(evidence_file.read_text(encoding="utf-8"))
+        assert (evidence["observation"], evidence["actor"], evidence["path"], evidence["locator"]) == (
+            "按建议检索的测试观察", "older-worker", "evidence.md", "第 1 行",
+        )
     elif resumed:
         assert "requested_deliverable" not in context
     rollouts = pathlib.Path(os.environ["CODEX_HOME"]) / "sessions"
@@ -130,7 +150,7 @@ elif mode in ("tokens", "tool_budget_finished") or (mode == "without_limits" and
 
 handoff = {
     "question": "弱线相消的条件",
-    "finding": "前一位观测到弱线残差" if count == 1 else "新窗口给出可区分的结果",
+    "finding": ("前一位观测到弱线残差" if count == 1 else "新窗口给出可区分的结果") + "。数值余量详见报告。",
     "interpretation": "先比较窗口条件",
     "evidence": [{
         "observation": f"第 {count} 次结果", "conditions": "弱场和中央两站",
@@ -142,12 +162,16 @@ handoff = {
     "next_focus": ["弱快线"],
     "reason": "进入一项可区分的比较" if count == 1 else "已记录本轮的边界",
 }
+if mode != "legacy":
+    handoff["next_reason"] = "区分整体与局部相消"
 if mode == "open_start":
     sys.path.insert(0, os.environ["RESEARCH_LOOP_TEST_SCRIPTS"])
     from shared_state import SharedState
     context = json.loads(prompt.split("<research_context>\n", 1)[1].split("\n</research_context>", 1)[0])
     assert "goal" not in context
     assert "research_loop_state" in prompt
+    assert "已有项目观察" not in prompt
+    assert all("summary" not in entry for entry in context["recent_judgments"])
     judgments = {entry["id"] for entry in context["recent_judgments"]}
     assert "earlier-judgment" in judgments
     assert ("worker-judgment" in judgments) == (count > 1)
@@ -163,7 +187,7 @@ if mode == "open_start":
         if count == 1:
             shared.call("project_record_decision", decisionId="worker-judgment", subject="另一个对象关系",
                         decision="观察到的关系值得核对", actorId="open-start-worker", expectedRevision=revision)
-    handoff.update(question="", evidence=[], next_question="", next_focus=[],
+    handoff.update(question="", evidence=[], next_question="", next_focus=[], next_reason="",
                    next="review" if count == 1 else "stop")
 payload = json.dumps(handoff, ensure_ascii=False)
 if mode == "open_start":
@@ -266,7 +290,7 @@ class RelayTests(unittest.TestCase):
         history = self.run_cli(["history", "--run", str(directory)])
         self.assertEqual([(item["round"], item["role"]) for item in history["rounds"]], [(1, "research"), (2, "review")])
         detail = self.run_cli(["history", "--run", str(directory), "--round", "1"])["rounds"][0]
-        self.assertEqual(detail["finding"], "前一位观测到弱线残差")
+        self.assertEqual(detail["finding"], "前一位观测到弱线残差。数值余量详见报告。")
         self.assertEqual(detail["worker_thread_id"], "fake-1")
         latest = self.run_cli(["history", "--run", str(directory), "--round", "2"])["rounds"][0]
         self.assertEqual(latest["worker_thread_id"], "fake-2")
@@ -275,8 +299,18 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(checkpoint.read_bytes(), before)
 
     def test_resumed_codex_round_excludes_prior_usage_and_delivers_human_note(self):
-        first = self.run_cli([*self.start_args, "--one-round"], mode="reuse")
+        args = self.start_args.copy()
+        args[args.index("--focus") + 1] = "区域记忆"
+        first = self.run_cli([*args, "--one-round"], mode="reuse")
         directory = first["run"]
+        with self.open_shared(Path(directory)) as shared:
+            shared.call("project_record_decision", decisionId="earlier-evidence", subject="旧窗观察",
+                        actorId="older-worker", decision=json.dumps({
+                            "kind": "research-loop-handoff", "question": "旧窗观察",
+                            "evidence": [{"observation": "按建议检索的测试观察", "conditions": "弱场",
+                                          "kind": "diagnosis", "path": "evidence.md", "locator": "第 1 行",
+                                          "focus": ["弱快线"]}],
+                        }, ensure_ascii=False))
         note = self.run_cli(["note", "--run", directory, "follow-up from user"])
         final = self.run_cli(["resume", "--run", directory, "--one-round", "--deliverable", "更新后的交付要求"], mode="reuse")
         self.assertEqual(final["completed_rounds"], 2)
@@ -285,6 +319,9 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(records[0]["worker_thread_id"], records[1]["worker_thread_id"])
         self.assertEqual([r["usage"]["first_observed_input_tokens"] for r in records], [100, 200])
         self.assertTrue(all(Path(r["usage_file"]).is_file() for r in records))
+        evidence_file = Path(records[1]["context"]["suggestion_evidence_file"])
+        self.assertTrue(evidence_file.is_file())
+        self.assertNotIn("按建议检索的测试观察", json.dumps(records[1]["context"], ensure_ascii=False))
         self.assertIsNone(records[1]["usage"]["totals_observed"]["cache_write_input_tokens"])
         self.assertIn(note["id"], read_json(Path(directory) / "state.json")["settled_notes"])
 
@@ -377,7 +414,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual((first["status"], first["reason"], first["completed_rounds"]), ("ready", "round_complete", 1))
         self.assertEqual(first["model"], first_model)
         self.assertEqual(first["reasoning_effort"], "high")
-        self.assertEqual(first["last_finding"], "前一位观测到弱线残差")
+        self.assertEqual(first["last_finding"], "前一位观测到弱线残差。数值余量详见报告。")
         directory = Path(first["run"])
         self.assertFalse((directory / "round-002").exists())
         second = self.run_cli(["resume", "--run", str(directory), "--one-round", "--model", next_model,
@@ -586,7 +623,8 @@ class LocalPolicyTests(unittest.TestCase):
             if path == "both.md":
                 item["focus"].append("末态相位")
             body = {"kind": "research-loop-handoff", "evidence": [item]}
-            decisions.append({"decisionId": path, "revision": revision, "decision": json.dumps(body)})
+            decisions.append({"decisionId": f"earlier-{revision}", "revision": revision,
+                              "decision": json.dumps(body)})
         shared = Mock()
         shared.view.return_value = (3, decisions)
         shared.handoff.return_value = previous
@@ -597,13 +635,15 @@ class LocalPolicyTests(unittest.TestCase):
                 "pages": 1, "goal": "解释区域记忆", "focus": [], "workspace": temporary,
                 "project": "research", "sources": [],
             }}
-            prepare(directory, state, shared)
+            suggestion_evidence = prepare(directory, state, shared)
             context = read_json(directory / "round-002/context.json")
-            self.assertEqual([item["path"] for item in context["project_evidence"]], ["bulk.md"])
-            self.assertEqual({item["path"] for item in context["related_evidence"]}, {"phase.md", "both.md"})
+            self.assertEqual({item["path"] for item in context["project_evidence"]}, {"bulk.md", "both.md"})
+            self.assertEqual({item["path"] for item in suggestion_evidence}, {"phase.md", "both.md"})
             prompt = make_prompt("research", context, workspace=directory, round_number=2, previous_requirements={})
             self.assertIn("尚未检验的条件", prompt)
             self.assertIn("bulk.md", prompt)
+            self.assertIn("both.md", prompt)
+            self.assertNotIn("phase.md", prompt)
             self.assertIn(previous["body"]["next_question"], prompt)
 
     def test_each_run_has_its_own_lock(self):
