@@ -2,7 +2,6 @@
 
 import json
 
-from handoff import round_input_topic
 from history import ATTEMPT, published_round
 from run_records import attempt_records, read_usage, rollout_events, stream
 
@@ -123,7 +122,10 @@ def round_detail(directory, state, number, selected):
              else read_usage(log, rollout, first_line, saved))
     context = context or {}
     messages = []
-    topic, label = round_input_topic(context)
+    previous = context.get("previous_handoff") or {}
+    topic = (context.get("working_question") or previous.get("proposed_question")
+             or context.get("user_question") or context.get("goal"))
+    label = "上一轮建议" if previous.get("proposed_question") == topic else "用户给出的起始问题"
     sent = (saved or {}).get("prompt")
     if topic or sent:
         messages.append({**message("user", topic or "本轮收到的上下文", label=label if topic else "轮次输入"),

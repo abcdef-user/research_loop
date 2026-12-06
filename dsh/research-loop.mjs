@@ -12,8 +12,6 @@ export const inject = ["commands", "sessionPersistence", "sessionProjections", "
 const controllerPath = fileURLToPath(new URL("../scripts/research_loop.py", import.meta.url));
 const schemaPath = new URL("../scripts/handoff.schema.json", import.meta.url);
 const toolName = "research_loop";
-const sharedStateTools = ["surface", "apply", "create_task", "claim_task", "release_task", "observe_artifact",
-  "record_operation", "record_decision", "complete_task", "status"].map(name => `shared_state_${name}`);
 
 export function selectedRoute(projections, agent) {
   const selection = projections.stateOf(agent.session, "modelSelection")?.pending
@@ -100,9 +98,7 @@ function normalizeUsage(reported) {
 
 function recordSessionEvent(event, send, contextWindow) {
   const { type, seq, time, data } = event;
-  if (type === "compaction/start" || type === "compaction/end") {
-    send({ type: "event", event: { type: "dsh.context_compacted" } });
-  } else if (type === "assistant/message" || type === "assistant/attempt") {
+  if (type === "assistant/message" || type === "assistant/attempt") {
     const reported = data.usage ?? data.stream?.findLast(record => record.chunk?.type === "usage")?.chunk.usage;
     const usage = normalizeUsage(reported);
     send({ type: "event", event: { type: "dsh.request", session_seq: seq, timestamp: time,
@@ -213,10 +209,6 @@ async function durableRound({ ctx, agent, signal, prompt, route, resumeThreadId,
 
 export async function runController({ ctx, exec, workspace, args, route, python, asText = false, onLaunch }) {
   exec.signal.throwIfAborted();
-  if (route) {
-    const missing = sharedStateTools.filter(name => !ctx.tools?.get?.(name, exec.agent));
-    if (missing.length) throw new Error(`当前 DSH 会话的共享状态接口未就绪：${missing.join(", ")}`);
-  }
   let cancellation = new AbortController();
   const durable = route && ctx.sessionPersistence && ctx.subagents.startContinuable;
   const command = durable ? [...args, "--dsh-continuable"] : args;
@@ -292,7 +284,7 @@ export function apply(ctx, config = {}) {
       type: "object", required: ["action"], additionalProperties: false,
       properties: {
         action: { type: "string", enum: ["start", "resume", "status", "pause", "history"] },
-        goal: { type: "string", description: "可选起始问题。留空时从项目共享状态出发。" },
+        goal: { type: "string" },
         question: { type: "string" },
         deliverable: { type: "string", description: "用户希望每轮或最终留下的可核查研究产物。" },
         source: { type: "array", items: { type: "string" } },
@@ -315,14 +307,15 @@ export function apply(ctx, config = {}) {
       if (args.action === "history") {
         command = await historyCommand(workspace, args);
       } else if (args.action === "start") {
+        if (!args.goal?.trim()) throw new Error("开始前需要本次研究目标。");
         const root = join(workspace, ".research-loop");
         const resolvedRoot = await realpath(root).catch(error => {
           if (error.code !== "ENOENT") throw error;
           return root;
         });
         if (resolvedRoot !== root) throw new Error("接力目录应保存在当前 DSH 工作区。");
-        command = ["start", "--workspace", workspace, "--project", config.project ?? "review", "--backend", "dsh"];
-        if (args.goal?.trim()) command.push(`--goal=${args.goal.trim()}`);
+        command = ["start", "--workspace", workspace, "--project", config.project ?? "review",
+          "--backend", "dsh", "--goal", args.goal];
         if (config.node) command.push("--node", config.node);
         if (args.question) command.push("--question", args.question);
         for (const source of args.source ?? []) command.push("--source", source);
@@ -351,16 +344,16 @@ export function apply(ctx, config = {}) {
   ctx.commands.register({
     name: "research-loop",
     description: "使用本对话选定的模型启动后台研究接力。",
-    input: { hint: "[可选起始问题]" },
+    input: { hint: "<研究任务>" },
     async handler({ agent, rawInput }) {
       const goal = rawInput.trim();
+      if (!goal) return { kind: "error", text: "请在 /research-loop 后写本次研究任务。" };
       try {
         const workspace = await realpath(agent.session.header.cwd);
         const route = selectedRoute(ctx.sessionProjections, agent);
         const args = ["start", "--workspace", workspace, "--project", config.project ?? "review",
-          "--backend", "dsh", `--provider=${route.provider}`, `--model=${route.model}`,
+          "--backend", "dsh", `--goal=${goal}`, `--provider=${route.provider}`, `--model=${route.model}`,
           `--reasoning-effort=${route.reasoningEffort ?? "default"}`];
-        if (goal) args.push(`--goal=${goal}`);
         if (config.node) args.push("--node", config.node);
         if (!ctx.sessionPersistence || !ctx.subagents.startContinuable) {
           throw new Error("当前 DSH 宿主未提供可接续的工作会话。")

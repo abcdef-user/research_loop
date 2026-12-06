@@ -1,6 +1,6 @@
 {
   "name": "research-loop",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Evidence-based research handoffs across Codex sessions.",
   "skills": "./skills/",
   "mcpServers": "./mcp.json",

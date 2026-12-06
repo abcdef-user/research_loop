@@ -13,18 +13,6 @@ import time
 from handoff import compact, digest
 
 
-PROJECT_TOOLS = {
-    "project_open_session", "project_close_session", "project_get_surface", "project_get_operation",
-    "project_create_task", "project_claim_task", "project_release_task", "project_complete_task",
-    "project_observe_artifact", "project_record_operation", "project_record_decision", "project_apply_batch",
-}
-
-
-def server_environment(config: dict) -> dict:
-    return {"PROJECT_STATE_ROOT": config["state_root"], "PROJECT_STATE_DB": "",
-            "PROJECT_STATE_WORKSPACE": config["workspace"]}
-
-
 class SharedError(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -49,7 +37,7 @@ class SharedState:
         self.incoming = queue.Queue()
 
     def __enter__(self):
-        env = {**os.environ, **server_environment(self.config)}
+        env = {**os.environ, "PROJECT_STATE_ROOT": self.config["state_root"], "PROJECT_STATE_DB": ""}
         self.stderr = self.log.open("ab")
         try:
             self.process = subprocess.Popen(
@@ -63,10 +51,6 @@ class SharedState:
                 "clientInfo": {"name": "research-loop", "version": "0.1.0"},
             })
             self._send({"method": "notifications/initialized"})
-            catalog = self._request("tools/list", {})
-            missing = PROJECT_TOOLS - {tool["name"] for tool in catalog.get("tools", [])}
-            if missing:
-                raise SharedError("MISSING_TOOLS", ", ".join(sorted(missing)))
             opened = self.call("project_open_session", workspaceRoot=self.config["workspace"])
             self.token = opened.get("sessionToken")
             if not isinstance(self.token, str) or not self.token:
@@ -143,87 +127,60 @@ class SharedState:
             raise _error(payload)
         return payload
 
-    def view(self, pages: int, *, required_decision: str | None = None) -> tuple[int, list[dict]]:
-        for attempt in range(2):
-            surface = self.call("project_get_surface", limit=12, recentEventLimit=1)
-            revision = surface["revision"]
-            decisions = list(surface["decisions"])
-            missing = required_decision and not any(row["decisionId"] == required_decision for row in decisions)
+    def view(self, pages: int) -> tuple[int, list[dict]]:
+        surface = self.call("project_get_surface", limit=12, recentEventLimit=1)
+        revision = surface["revision"]
+        decisions = list(surface["decisions"])
+        for _ in range(pages - 1):
+            page = surface.get("pagination", {}).get("decisions", {})
+            if not page.get("hasMore") or page.get("nextOffset") is None:
+                break
             try:
-                remaining = pages - 1
-                while remaining > 0 or missing:
-                    page = surface.get("pagination", {}).get("decisions", {})
-                    if not page.get("hasMore") or page.get("nextOffset") is None:
-                        break
-                    surface = self.call("project_get_surface", limit=12, recentEventLimit=1,
-                                        offsets={"decisions": page["nextOffset"]}, expectedRevision=revision)
-                    new_decisions = surface["decisions"]
-                    decisions.extend(new_decisions)
-                    missing = missing and not any(row["decisionId"] == required_decision for row in new_decisions)
-                    remaining -= 1
+                surface = self.call(
+                    "project_get_surface", limit=12, recentEventLimit=1,
+                    offsets={"decisions": page["nextOffset"]}, expectedRevision=revision,
+                )
             except SharedError as exc:
-                if exc.code == "REVISION_CONFLICT" and not attempt:
-                    continue
+                if exc.code == "REVISION_CONFLICT":
+                    return self.view(1)
                 raise
-            if missing:
-                raise SharedError("HANDOFF_NOT_FOUND", f"published handoff {required_decision} is missing from shared state")
-            return revision, decisions
-
-    def handoff(self, decision: dict, checkpoint: dict) -> dict:
-        identifier = decision["decisionId"]
-        if decision.get("status") == "invalidated":
-            raise SharedError("HANDOFF_INVALIDATED", f"shared handoff {identifier} was invalidated")
-        try:
-            body = json.loads(decision.get("decision", ""))
-        except (TypeError, ValueError):
-            body = None
-        if not isinstance(body, dict):
-            revision, result = self._read_receipt(identifier)
-            if decision["revision"] > revision:
-                raise SharedError("HANDOFF_CHANGED", f"updated shared handoff {identifier} has no readable body")
-            body = result.get("handoff")
-            if body is None:
-                # Legacy publications stored only a digest. Confirm the cached copy against that shared receipt.
-                body = checkpoint["body"]
-                if revision != checkpoint["revision"] or digest(body) != result["digest"]:
-                    raise SharedError("RECEIPT_MISMATCH", f"cached handoff {identifier} does not match shared state")
-        if body.get("kind") != "research-loop-handoff" or body.get("run_id") != checkpoint["body"]["run_id"]:
-            raise SharedError("HANDOFF_MISMATCH", f"shared record {identifier} is not a handoff for this run")
-        return {"id": identifier, "actor": decision.get("actorId"), "revision": decision["revision"], "body": body}
+            decisions.extend(surface["decisions"])
+        return revision, decisions
 
     def receipt(self, identifier: str, expected_digest: str) -> int | None:
         try:
-            revision, result = self._read_receipt(identifier)
+            value = self.call("project_get_operation", operationId=identifier, resultLimit=1_024)
         except SharedError as exc:
             if exc.code == "OPERATION_NOT_FOUND":
                 return None
             raise
-        if result["digest"] != expected_digest:
-            raise SharedError("RECEIPT_MISMATCH", f"unexpected digest for {identifier}")
-        return revision
-
-    def _read_receipt(self, identifier: str, value: dict | None = None) -> tuple[int, dict]:
-        if value is None:
-            value = self.call("project_get_operation", operationId=identifier, resultLimit=8_192)
+        # Older releases included the full handoff and may return it in chunks.
         try:
-            operation = value["operation"]
-            chunks = [value["resultJson"]]
+            result = value["resultJson"]
             offset = value.get("nextResultOffset")
             while offset is not None:
                 page = self.call("project_get_operation", operationId=identifier, resultOffset=offset, resultLimit=8_192)
-                if page["operation"] != operation:
+                if page["operation"] != value["operation"]:
                     raise ValueError("operation changed during readback")
-                chunks.append(page["resultJson"])
+                result += page["resultJson"]
                 following = page.get("nextResultOffset")
                 if following is not None and following <= offset:
                     raise ValueError("operation pagination did not advance")
                 offset = following
-            result = json.loads("".join(chunks))
-            body = result.get("handoff") if isinstance(result, dict) else None
-            if (isinstance(result, dict) and operation["operationId"] == identifier and operation["status"] == "succeeded"
-                    and result.get("decisionId") == identifier and isinstance(result.get("digest"), str)
-                    and (body is None or isinstance(body, dict) and digest(body) == result["digest"])):
-                return operation["revision"], result
+            value["resultJson"] = result
+        except (KeyError, TypeError, ValueError) as exc:
+            raise SharedError("RECEIPT_MISMATCH", f"unexpected receipt for {identifier}") from exc
+        return self._check_receipt(value, identifier, expected_digest)
+
+    @staticmethod
+    def _check_receipt(value: dict, identifier: str, expected_digest: str) -> int:
+        try:
+            operation = value["operation"]
+            result = json.loads(value["resultJson"])
+            if (operation["operationId"] == identifier and operation["status"] == "succeeded"
+                    and result["decisionId"] == identifier and result["digest"] == expected_digest):
+                if "handoff" not in result or digest(result["handoff"]) == expected_digest:
+                    return operation["revision"]
         except (KeyError, TypeError, ValueError):
             pass
         raise SharedError("RECEIPT_MISMATCH", f"unexpected receipt for {identifier}")
@@ -240,13 +197,10 @@ class SharedState:
             },
             {
                 "op": "recordOperation", "operationId": identifier, "tool": "research_loop.publish",
-                "target": identifier, "args": receipt, "result": {**receipt, "handoff": body}, "status": "succeeded",
+                "target": identifier, "args": receipt, "result": receipt, "status": "succeeded",
             },
-            {"op": "getOperation", "operationId": identifier, "resultLimit": 8_192},
+            {"op": "getOperation", "operationId": identifier, "resultLimit": 1_024},
         ])
         if response.get("failed") != 0 or len(response.get("results", [])) != 3:
             raise SharedError("BATCH_INCOMPLETE", "shared state did not confirm the full handoff batch")
-        stored_revision, stored_result = self._read_receipt(identifier, response["results"][-1]["result"])
-        if stored_result["digest"] != body_digest:
-            raise SharedError("RECEIPT_MISMATCH", f"unexpected digest for {identifier}")
-        return stored_revision
+        return self._check_receipt(response["results"][-1]["result"], identifier, body_digest)

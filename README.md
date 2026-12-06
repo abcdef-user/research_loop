@@ -1,20 +1,20 @@
 # research_loop
 
-research_loop 让研究者持续处理同一个问题，并保留每轮的工作记录和证据。研究和评审各有工作会话。同一角色与模型设置下，每条会话最多承载三轮，记录到上下文压缩后，下一轮开新会话。复用时发送本轮交接和用户要求的更新。控制器负责派发和保存交接，你可以直接打开历史，并把新想法交给后续轮次。
+research_loop 让研究者持续处理同一个问题，并保留每轮的工作记录和证据。研究和评审各有工作会话。角色与模型设置一致且原会话可恢复时，后续轮次可以接着使用同一会话。控制器负责派发和保存交接，你可以直接打开历史，并把新想法交给后续轮次。
 
 ## 下载与安装
 
-- **Codex · Windows x64**。先安装 Codex，再双击安装包。重启 Codex，在新对话选择 `research_loop` 或输入 `$research-loop:research-loop`。[下载 Windows 安装包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.1/research-loop-Setup-v0.6.1-windows-x64.exe)
-- **Codex · Linux / WSL**。解压便携包，在解压目录执行 `python3 install.py`，再重启 Codex。需要 Python 3.10+ 和 Node.js 24.2+。[下载便携包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.1/research-loop-v0.6.1-portable.zip)
-- **DeepSeek Harness**。解压同一便携包，执行 `python3 install.py --dsh-only`，再按下文配置适配器。[下载便携包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.1/research-loop-v0.6.1-portable.zip)
+- **Codex · Windows x64**。先安装 Codex，再双击安装包。重启 Codex，在新对话选择 `research_loop` 或输入 `$research-loop:research-loop`。[下载 Windows 安装包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.2/research-loop-Setup-v0.6.2-windows-x64.exe)
+- **Codex · Linux / WSL**。解压便携包，在解压目录执行 `python3 install.py`，再重启 Codex。需要 Python 3.10+ 和 Node.js 24.2+。[下载便携包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.2/research-loop-v0.6.2-portable.zip)
+- **DeepSeek Harness**。解压同一便携包，执行 `python3 install.py --dsh-only`，再按下文配置适配器。[下载便携包](https://github.com/abcdef-user/research_loop/releases/download/v0.6.2/research-loop-v0.6.2-portable.zip)
 
-Windows 安装包内置 Python、Node.js 和共享状态服务，支持按当前用户安装。Windows 安装包未做代码签名。[发布说明与 SHA-256](https://github.com/abcdef-user/research_loop/releases/tag/v0.6.1)
+Windows 安装包内置 Python、Node.js 和共享状态服务，支持按当前用户安装。Windows 安装包未做代码签名。[发布说明与 SHA-256](https://github.com/abcdef-user/research_loop/releases/tag/v0.6.2)
 
 ## Codex · Windows / WSL
 
-在 Codex 输入 `$research-loop:research-loop` 并要求开始研究。可以给一个起始问题，也可以让研究者直接从当前项目的共享状态和原件出发。选择器先选完整模型 ID，再选推理强度。独立控制器在后台推进，启动时返回运行目录。换路由或调整产物要求时，在同一目录恢复。
+在 Codex 输入 `$research-loop:research-loop` 并提供明确的研究目标。通过命令行启动时，也可以用 `--question` 补充一个具体的起始问题。选择器先选完整模型 ID，再选推理强度。独立控制器在后台推进，启动时返回运行目录。换路由或调整产物要求时，在同一目录恢复。
 
-安装仓库中的独立插件 [研究控制台](https://github.com/abcdef-user/research_loop/blob/v0.6.1/research-control/README.md) 后，可以在 Codex 或 DSH 内打开本地网页，从网页启动和控制研究，并按轮查看原始对话、工具活动及逐请求用量。
+安装仓库中的独立插件 [研究控制台](https://github.com/abcdef-user/research_loop/blob/v0.6.2/research-control/README.md) 后，可以在 Codex 或 DSH 内打开本地网页，从网页启动和控制研究，并按轮查看原始对话、工具活动及逐请求用量。
 
 在 Research Loop 源码目录运行历史浏览器，传入要查看的研究工作区。安装包用户也可用安装回执里 `plugin` 目录下的 `scripts/research_loop.py`。使用编号打开任务，输入轮号或 `轮号 尝试号`。任务页按 `n` 提交想法。下一次派发读取新想法，交接发布后记为已处理。活动中的轮次也能打开。
 
@@ -32,7 +32,7 @@ Codex 桌面端可把已有工作会话收在同一个原生历史分组。在�
 
 ## DSH · Desktop / Web
 
-在 DSH 的模型选择器中选提供商、模型和强度，输入 `/research-loop` 启动。命令后可附起始问题。下列命令由适配器直接执行。
+在 DSH 的模型选择器中选提供商、模型和强度，输入 `/research-loop <研究任务>` 启动。下列命令由适配器直接执行。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -51,9 +51,7 @@ Codex 桌面端可把已有工作会话收在同一个原生历史分组。在�
 
 ## 共享状态与宿主配置
 
-每次派发（含重试）都读取主项目的当前共享修订，提供前一轮交接、已有判断、主题与原件入口。研究者可以继续、改写或搁置任何工作问题，按实际发现留下依据和建议。完整分析、计算和材料留在原件。共享状态保留各轮判断、署名、证据位置和操作记录。
-
-Codex 工作者由控制器挂载必需的原生共享状态服务，并打开本轮指定的工作区和项目。DSH 使用宿主的原生共享状态插件，派发前检查完整工具目录，读写时显式指定本轮项目。DSH 宿主应为工作会话启用共享状态，且与控制器使用同一数据目录。接入问题由启动端报告。
+控制器在准备新一轮时读取共享状态，将相关证据、上一轮交接和原件入口交给工作会话。重试沿用该轮的证据快照。选择继续研究或发起评审时，交接需要给出可追溯的证据和具体的下一问题。完整分析、计算和材料留在原件。共享状态保留各轮判断、署名、证据位置和精简的发布回执。
 
 如果当前宿主已有兼容的 Project Shared State，研究接力优先使用它的服务和数据库。否则，安装器使用随包提供的服务和本机用户目录。也可用 `--state-server`、`--state-root` 和 `--node` 显式指定运行配置。
 
@@ -80,10 +78,10 @@ DSH 的 `--dsh-only` 安装会输出 `plugin` 和 `python` 的绝对路径。把
 下面的命令可以用于维护和诊断。预览会读取共享状态并保存本地检查点，模型调用数为零。`--source` 可以重复给出，适合保留较旧的原件入口。
 
 ```text
-python -B scripts/research_loop.py start --workspace "<已有的研究目录>" --dry-run
+python -B scripts/research_loop.py start --workspace "<已有的研究目录>" --goal "<明确的研究目标>" --dry-run
 ```
 
-预览返回的 `run` 是运行目录，默认在工作区 `.research-loop/<运行 ID>`。用返回的绝对路径替换下列示例里的占位文本。直接启动时省略 `--dry-run`。有起始问题时可加 `--starting-question "<问题>"`，旧参数 `--goal` 也可用。运行器接受终端中断，随后可从已保存的检查点恢复。
+预览返回的 `run` 是运行目录，默认在工作区 `.research-loop/<运行 ID>`。用返回的绝对路径替换下列示例里的占位文本。直接启动时省略 `--dry-run`。`--goal` 是必填的研究目标。运行器接受终端中断，随后可从已保存的检查点恢复。
 
 ```bash
 python -B scripts/research_loop.py view --run '<运行目录>'

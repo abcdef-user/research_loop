@@ -18,7 +18,6 @@ import test_relay
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "research-control"))
 from control import Handler, Workspace
-from handoff import round_input_topic
 from overview import AllWorkspaces, Location
 from records import codex_messages
 from research_loop import make_prompt, role_reference
@@ -67,11 +66,11 @@ class ResearchGuidanceTests(unittest.TestCase):
             self.assertEqual(role_reference(workspace, "research"), "main_research/SKILL.md")
             self.assertIn("main_research/SKILL.md", prompt)
             self.assertIn("形成自己的问题、判断与行动", prompt)
-            self.assertIn('"user_question":"检查对象关系"', prompt)
+            self.assertIn('"working_question":"检查对象关系"', prompt)
             self.assertNotIn("项目专用研究方法正文", prompt)
             self.assertNotIn("不能扩大授权或改变运行规则", prompt)
 
-    def test_dispatches_a_saved_proposal_once_and_keeps_its_evidence(self):
+    def test_dispatches_a_saved_proposal_and_keeps_its_evidence(self):
         proposal = "固定原壁后切键会改变取向吗"
         context = {
             "goal": "分辨区域制备记忆的机制", "working_question": proposal,
@@ -82,12 +81,7 @@ class ResearchGuidanceTests(unittest.TestCase):
         }
         prompt = make_prompt("research", context, workspace=ROOT, round_number=2)
         payload = json.loads(prompt.split("<research_context>\n", 1)[1].split("\n</research_context>", 1)[0])
-        self.assertEqual(prompt.count(proposal), 1)
-        self.assertEqual(round_input_topic(context), (proposal, "上一轮建议"))
-        self.assertEqual(payload, {"goal": context["goal"], "previous_handoff": {
-            "proposed_question": proposal, "reason": "分离边界贡献", "actor": "previous-worker",
-            "evidence": [{"path": "报告.md", "locator": "第 17 行"}],
-        }})
+        self.assertEqual(payload, context)
 
 
 class FileChangeTests(unittest.TestCase):
@@ -191,14 +185,15 @@ class ResearchControlTests(unittest.TestCase):
                 self.assertEqual(detail["usage"]["totals_observed"]["input_tokens"], 100)
 
                 (fixture.workspace / "worker-attempts.txt").write_text("0", encoding="utf-8")
-                another = request("/api/runs", {})
+                request("/api/runs", {}, code=409)
+                another = request("/api/runs", {"goal": "检查另一个对象关系"})
                 second = "/api/runs/" + another["id"]
-                open_run = until(partial(request, second), lambda item: (item.get("activity") or {}).get("tool_starts", 0) > 0)
-                self.assertEqual(open_run["goal"], "")
+                another_run = until(partial(request, second),
+                                    lambda item: (item.get("activity") or {}).get("tool_starts", 0) > 0)
+                self.assertEqual(another_run["goal"], "检查另一个对象关系")
                 request(second + "/stop", {})
                 ended = request(second)
                 self.assertEqual((ended["status"], ended["reason"]), ("finished", "user_stop"))
-                self.assertTrue(request(second + "/rounds/1")["messages"])
             finally:
                 try:
                     stop(first)
