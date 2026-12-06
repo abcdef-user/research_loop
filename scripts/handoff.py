@@ -19,6 +19,22 @@ def compact(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
+def user_question(context: dict) -> str | None:
+    question = context.get("user_question")
+    if not question and not context.get("previous_handoff"):
+        question = context.get("working_question")  # Older round records.
+    goal = context.get("goal") or ""
+    return question if question not in (goal, goal[:350]) else None
+
+
+def round_input_topic(context: dict) -> tuple[str | None, str]:
+    if previous := context.get("previous_handoff"):
+        return previous.get("proposed_question") or None, "上一轮建议"
+    if question := user_question(context):
+        return question, "用户给出的起始问题"
+    return context.get("goal") or None, "用户给出的起始问题"
+
+
 def digest(value) -> str:
     return hashlib.sha256(compact(value).encode("utf-8")).hexdigest()
 
@@ -43,12 +59,12 @@ def _tags(value) -> list[str]:
     return list(dict.fromkeys(bounded_text(term, "focus term", 60) for term in value))
 
 
-def validate(value, workspace: Path, *, review: bool) -> dict:
+def validate(value, workspace: Path) -> dict:
     keys = {"question", "finding", "interpretation", "evidence", "next", "next_question", "next_focus", "reason"}
     if not isinstance(value, dict) or value.keys() != keys:
         raise HandoffError("final result does not have the handoff fields")
     result = {
-        "question": bounded_text(value["question"], "question", 350),
+        "question": bounded_text(value["question"], "question", 350, empty=True),
         "finding": bounded_text(value["finding"], "finding", 700, empty=True),
         "interpretation": bounded_text(value["interpretation"], "interpretation", 650, empty=True),
         "next_question": bounded_text(value["next_question"], "next question", 350, empty=True),
@@ -56,14 +72,12 @@ def validate(value, workspace: Path, *, review: bool) -> dict:
         "reason": bounded_text(value["reason"], "reason", 550),
     }
     action = value["next"]
-    if action not in ("research", "review", "stop", "blocked") or (review and action == "review"):
-        raise HandoffError("invalid continuation for this role")
+    if action not in ("research", "review", "stop", "blocked"):
+        raise HandoffError("invalid continuation")
     result["next"] = action
     evidence = value["evidence"]
     if not isinstance(evidence, list) or len(evidence) > 3:
         raise HandoffError("a handoff may contain at most three evidence items")
-    if action in ("research", "review") and (not evidence or not result["next_question"]):
-        raise HandoffError("continuation needs source evidence and a concrete next question")
     result["evidence"] = []
     for item in evidence:
         item_keys = {"observation", "conditions", "kind", "path", "locator", "focus"}

@@ -12,7 +12,7 @@ import time
 from handoff import compact
 
 
-def execute(attempt: Path, prompt: str, timeout: float | None, tool_limit: int | None, pause_request: Path):
+def execute(attempt: Path, prompt: str, timeout: float | None, tool_limit: int | None, pause_request: Path, resume_id=None):
     messages = Queue()
 
     def receive():
@@ -32,13 +32,14 @@ def execute(attempt: Path, prompt: str, timeout: float | None, tool_limit: int |
     deadline = time.monotonic() + timeout if timeout is not None else None
     cancellation = None
     tool_starts = 0
-    with (attempt / "events.jsonl").open("x", encoding="utf-8") as events:
+    with ((attempt / "events.jsonl").open("x", encoding="utf-8") as events,
+          (attempt / "dsh-session.jsonl").open("x", encoding="utf-8") as transcript):
         def record(event):
             events.write(compact(event) + "\n")
             events.flush()
 
         Thread(target=receive, daemon=True).start()
-        send({"type": "dsh_worker", "prompt": prompt})
+        send({"type": "dsh_worker", "prompt": prompt, "resume_thread_id": resume_id})
         while True:
             try:
                 if cancellation is None:
@@ -61,6 +62,10 @@ def execute(attempt: Path, prompt: str, timeout: float | None, tool_limit: int |
 
             if message is None:
                 return cancellation or "uncertain_attempt", None
+            if message.get("type") == "session_event":
+                transcript.write(compact(message["event"]) + "\n")
+                transcript.flush()
+                continue
             if message.get("type") == "event":
                 event = message.get("event")
                 if isinstance(event, dict):

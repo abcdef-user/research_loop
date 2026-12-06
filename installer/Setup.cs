@@ -31,7 +31,7 @@ internal static class Setup
         {
             string result = Install();
             if (quiet) Console.WriteLine(result);
-            else MessageBox.Show("安装完成。请重启 Codex，在新对话选择 research_loop，或输入 $research-loop。",
+            else MessageBox.Show("安装完成。请重启 Codex，在新对话选择 research_loop，或输入 $research-loop:research-loop。",
                                  "research_loop", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 0;
         }

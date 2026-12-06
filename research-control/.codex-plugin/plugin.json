@@ -1,0 +1,10 @@
+{
+  "name": "research-control",
+  "version": "0.1.1",
+  "description": "Open a local research control page with live activity and original conversations.",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "研究控制台",
+    "shortDescription": "在浏览器查看研究对话、暂停和继续任务"
+  }
+}

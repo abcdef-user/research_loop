@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f3f2ee">
+  <title>研究控制台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#home"><span>研究控制台<small id="workspace-name">正在连接</small></span></a>
+    <div class="side-actions"><a class="nav-home" href="#home">研究总览</a><button class="primary" id="new-run" type="button" hidden>开始研究</button><a class="button" id="open-local" hidden>打开当前工作区</a></div>
+    <div class="side-heading"><span id="side-label">研究任务</span><span id="run-count"></span></div>
+    <nav id="runs" aria-label="研究导航"></nav>
+    <div class="side-footer"><span class="dot" id="connection"></span><span id="connection-label">连接中</span></div>
+  </aside>
+  <main>
+    <header class="top"><span id="breadcrumb">工作区 / 研究任务</span><button type="button" id="refresh">刷新</button></header>
+    <div id="feedback" role="status" aria-live="polite" hidden></div>
+    <section id="overview">
+      <div class="hero">
+        <h1 id="overview-title">研究总览</h1>
+      </div>
+      <div class="summary-grid" id="overview-counts"></div>
+      <details id="source-warning" class="source-warning" hidden><summary id="unavailable-summary"></summary><ul id="unavailable-paths"></ul></details>
+      <div class="list-heading"><h2>研究任务</h2><div class="overview-filters" id="overview-filters" hidden>
+        <input id="run-search" type="search" aria-label="搜索任务或工作区" placeholder="搜索任务或工作区">
+        <select id="source-filter" aria-label="筛选来源"><option value="">全部来源</option></select>
+        <select id="workspace-filter" aria-label="筛选工作区"><option value="">全部工作区</option></select>
+      </div></div>
+      <div id="overview-runs" class="task-grid"><p class="empty">正在读取工作区。</p></div>
+    </section>
+    <section id="task" hidden>
+      <div id="task-header"></div>
+      <div id="activity"></div>
+      <div class="task-content">
+        <aside class="panel rounds-panel">
+          <h2>研究轮次</h2>
+          <nav id="rounds" aria-label="研究轮次"></nav>
+        </aside>
+        <div class="task-flow">
+          <section class="panel conversation-panel">
+            <div class="panel-head"><div><h2 id="conversation-title">对话</h2><p id="conversation-meta" class="muted"></p></div><div id="attempts"></div></div>
+            <div id="messages"></div>
+            <div id="usage"></div>
+          </section>
+          <section class="panel note-panel">
+            <h2>补充想法</h2>
+            <form id="note-form">
+              <label for="note-text" class="muted">留给后续轮次。要先打断正在运行的一轮，可以暂停后再继续。</label>
+              <textarea id="note-text" name="text" maxlength="6000" rows="3" placeholder="你希望研究者重新考虑什么？" required></textarea>
+              <button class="primary" type="submit">保存想法</button>
+            </form>
+            <div id="notes"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+  </main>
+  <dialog id="start-dialog">
+    <form id="start-form">
+      <div class="panel-head"><h2>开始研究</h2><button class="close" type="button" data-close="start-dialog" aria-label="关闭">×</button></div>
+      <label for="goal">起始问题（可选）</label>
+      <textarea id="goal" name="goal" rows="5" maxlength="1800" autofocus></textarea>
+      <label for="backend">宿主</label>
+      <select id="backend" name="backend"><option value="codex">Codex</option><option value="dsh" disabled>DSH</option></select>
+      <p class="muted" id="backend-description"></p>
+      <div id="model-settings">
+        <label for="model">模型 ID</label>
+        <input id="model" name="model" maxlength="150" placeholder="默认使用当前 Codex CLI 的模型">
+        <label for="effort">推理强度</label>
+        <select id="effort" name="reasoning-effort"><option value="">沿用宿主设置</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option><option>ultra</option></select>
+        <label for="deliverable">研究产物 <span class="muted">选填</span></label>
+        <input id="deliverable" name="deliverable" maxlength="1600" placeholder="例如一份可核查的推导">
+      </div>
+      <p class="form-error" id="start-error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" data-close="start-dialog">取消</button><button class="primary" type="submit">启动 loop</button></div>
+    </form>
+  </dialog>
+  <dialog id="action-dialog">
+    <form id="action-form">
+      <div class="panel-head"><h2 id="action-title"></h2><button class="close" type="button" data-close="action-dialog" aria-label="关闭">×</button></div>
+      <p id="action-description"></p>
+      <label id="review-label" class="check"><input type="checkbox" id="reviewed"> 我已查看被打断的一轮及可能已经发生的操作。</label>
+      <p class="form-error" id="action-error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" data-close="action-dialog">取消</button><button class="primary" type="submit" id="action-confirm">确认</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -42,7 +42,45 @@ def emit(event, **fields):
 model = args[args.index("--model") + 1] if "--model" in args else None
 effort = next((arg.split("=", 1)[1].strip('"') for arg in args if arg.startswith("model_reasoning_effort=")), None)
 assert "agents.max_concurrent_threads_per_session=3" in args
-emit("thread.started", thread_id=f"fake-{count}", model=model, effort=effort)
+assert "mcp_servers.research_loop_state.required=true" in args
+if mode in ("reuse", "rotation", "compaction", "legacy"):
+    new_session = {"reuse": 3, "rotation": 4, "compaction": 3, "legacy": 2}[mode]
+    session_start = 1 if count < new_session else new_session
+    thread = f"31a2453b-5cf6-7cd1-8690-{session_start:012d}"
+    resumed = count != session_start
+    assert ("resume" in args) == resumed
+    assert f"研究接力 · 第 {count} 轮\n<research_context>" in prompt
+    context = json.loads(prompt.split("<research_context>\n", 1)[1].split("\n</research_context>", 1)[0])
+    assert ("按用户要求交付" in prompt) == (not resumed)
+    assert ("goal" in context) == (not resumed)
+    assert ("pinned_sources" in context) == (not resumed)
+    if count > 1:
+        assert context["previous_handoff"]["proposed_question"] == "不同窗还出现相同的弱线组合吗"
+    if mode == "reuse" and count == 2:
+        assert thread in args and "follow-up from user" in prompt
+        assert context["requested_deliverable"] == "更新后的交付要求"
+    elif resumed:
+        assert "requested_deliverable" not in context
+    rollouts = pathlib.Path(os.environ["CODEX_HOME"]) / "sessions"
+    rollouts.mkdir(parents=True, exist_ok=True)
+    items = []
+    if not resumed:
+        items.append({"type": "session_meta", "payload": {"id": thread}})
+    turn = f"turn-{count}"
+    items += [
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+        {"type": "token_usage_record", "payload": {"turn_id": turn, "response_id": f"response-{count}",
+            "usage": {"input_tokens": 100 * count, "output_tokens": 20 * count, "cached_input_tokens": 40 * count}}},
+        {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn}},
+    ]
+    if mode == "compaction" and count == 2:
+        items.insert(-1, {"type": "compacted", "payload": {"message": "Saved replacement context"}})
+    with (rollouts / f"rollout-{thread}.jsonl").open("a", encoding="utf-8") as output:
+        for item in items:
+            print(json.dumps(item), file=output)
+else:
+    thread = f"fake-{count}"
+emit("thread.started", thread_id=thread, model=model, effort=effort)
 if mode == "rate":
     emit("turn.failed", error={"message": "HTTP 429 rate limit, Retry-After: 60"})
     sys.exit(1)
@@ -73,12 +111,14 @@ if mode == "conflict":
         time.sleep(0.025)
 
 if mode == "normal" and count == 2:
-    assert "不同窗还出现相同的弱线组合吗" in prompt
+    assert prompt.count("不同窗还出现相同的弱线组合吗") == 1
     assert "前一位观测到弱线残差" in prompt
 
 next_step = "stop"
 if mode == "normal" and count == 1:
     next_step = "review"
+elif count < {"reuse": 2, "rotation": 4, "compaction": 4, "legacy": 2}.get(mode, 0):
+    next_step = "research"
 elif mode in ("tokens", "tool_budget_finished") or (mode == "without_limits" and count < 4):
     next_step = "research"
 
@@ -96,6 +136,29 @@ handoff = {
     "next_focus": ["弱快线"],
     "reason": "进入一项可区分的比较" if count == 1 else "已记录本轮的边界",
 }
+if mode == "open_start":
+    sys.path.insert(0, os.environ["RESEARCH_LOOP_TEST_SCRIPTS"])
+    from shared_state import SharedState
+    context = json.loads(prompt.split("<research_context>\n", 1)[1].split("\n</research_context>", 1)[0])
+    assert "goal" not in context
+    assert "research_loop_state" in prompt
+    judgments = {entry["id"] for entry in context["recent_judgments"]}
+    assert "earlier-judgment" in judgments
+    assert ("worker-judgment" in judgments) == (count > 1)
+    overrides = dict(arg.split("=", 1) for arg in args if arg.startswith("mcp_servers.research_loop_state."))
+    key = "mcp_servers.research_loop_state."
+    shared_config = {"node": json.loads(overrides[key + "command"]),
+        "state_server": json.loads(overrides[key + "args"])[0],
+        "state_root": json.loads(overrides[key + "env.PROJECT_STATE_ROOT"]),
+        "workspace": str(workspace), "project": context["shared_state"]["project_id"]}
+    with SharedState(shared_config, result.parent / "worker-state.log") as shared:
+        revision, decisions = shared.view(1)
+        assert any(row["decisionId"] == "earlier-judgment" for row in decisions)
+        if count == 1:
+            shared.call("project_record_decision", decisionId="worker-judgment", subject="另一个对象关系",
+                        decision="观察到的关系值得核对", actorId="open-start-worker", expectedRevision=revision)
+    handoff.update(question="", evidence=[], next_question="", next_focus=[],
+                   next="review" if count == 1 else "stop")
 result.write_text(json.dumps(handoff, ensure_ascii=False), encoding="utf-8")
 if mode == "without_limits" and count == 1:
     emit("turn.completed")
@@ -137,7 +200,9 @@ class RelayTests(unittest.TestCase):
         ]
 
     def run_cli(self, args, *, mode="normal", ok=True):
-        env = {**os.environ, "RESEARCH_LOOP_TEST_MODE": mode}
+        env = {**os.environ, "RESEARCH_LOOP_TEST_MODE": mode, "RESEARCH_LOOP_TEST_SCRIPTS": str(SCRIPTS)}
+        if mode in ("reuse", "rotation", "compaction", "legacy"):
+            env["CODEX_HOME"] = str(self.base / "codex")
         child = subprocess.run([sys.executable, "-B", str(SCRIPTS / "research_loop.py"), *args],
                                env=env, capture_output=True, text=True, encoding="utf-8", timeout=55)
         if ok:
@@ -153,6 +218,21 @@ class RelayTests(unittest.TestCase):
         state = read_json(directory / "state.json")
         return SharedState(state["config"], self.base / "mcp.log")
 
+    def test_open_start_can_register_and_resume_without_proposing_a_question(self):
+        args = self.start_args.copy()
+        index = args.index("--goal")
+        del args[index:index + 2]
+        preview = self.run_cli([*args, "--dry-run"])
+        self.assertEqual(preview["context"]["goal"], "")
+        with self.open_shared(Path(preview["run"])) as shared:
+            shared.call("project_record_decision", decisionId="earlier-judgment", subject="先前的判断",
+                        decision="已有项目观察", actorId="earlier-researcher")
+        summary = self.run_cli(["resume", "--run", preview["run"]], mode="open_start")
+        self.assertEqual((summary["status"], summary["completed_rounds"]), ("finished", 2))
+        history = self.run_cli(["history", "--run", preview["run"]])
+        self.assertEqual(history["goal"], "")
+        self.assertEqual([row["question"] for row in history["rounds"]], ["", ""])
+
     def test_two_fresh_workers_and_readback(self):
         summary = self.run_cli(self.start_args)
         self.assertEqual(summary["completed_rounds"], 2)
@@ -161,13 +241,104 @@ class RelayTests(unittest.TestCase):
         directory = self.run_directory()
         context = read_json(directory / "round-002/context.json")
         self.assertEqual(context["role"], "review")
-        self.assertEqual(context["working_question"], "不同窗还出现相同的弱线组合吗")
+        self.assertEqual(context["previous_handoff"]["proposed_question"], "不同窗还出现相同的弱线组合吗")
+        self.assertNotIn("working_question", context)
         with self.open_shared(directory) as shared:
             revision, records = shared.view(1)
         self.assertEqual(revision, 4)
         bodies = [json.loads(record["decision"]) for record in records]
         self.assertEqual([body["worker_thread_id"] for body in bodies], ["fake-2", "fake-1"])
         self.assertTrue(all(record["status"] == "proposed" for record in records))
+
+        listing = self.run_cli(["history", "--workspace", str(self.workspace)])
+        self.assertEqual([Path(run["run"]) for run in listing["runs"]], [directory])
+        checkpoint = directory / "state.json"
+        before = checkpoint.read_bytes()
+        history = self.run_cli(["history", "--run", str(directory)])
+        self.assertEqual([(item["round"], item["role"]) for item in history["rounds"]], [(1, "research"), (2, "review")])
+        detail = self.run_cli(["history", "--run", str(directory), "--round", "1"])["rounds"][0]
+        self.assertEqual(detail["finding"], "前一位观测到弱线残差")
+        self.assertEqual(detail["worker_thread_id"], "fake-1")
+        latest = self.run_cli(["history", "--run", str(directory), "--round", "2"])["rounds"][0]
+        self.assertEqual(latest["worker_thread_id"], "fake-2")
+        self.assertEqual(detail["evidence"][0]["path"], "evidence.md")
+        self.assertEqual(Path(detail["result_file"]), directory / "round-001/attempt-001/result.json")
+        self.assertEqual(checkpoint.read_bytes(), before)
+
+    def test_resumed_codex_round_excludes_prior_usage_and_delivers_human_note(self):
+        first = self.run_cli([*self.start_args, "--one-round"], mode="reuse")
+        directory = first["run"]
+        note = self.run_cli(["note", "--run", directory, "follow-up from user"])
+        final = self.run_cli(["resume", "--run", directory, "--one-round", "--deliverable", "更新后的交付要求"], mode="reuse")
+        self.assertEqual(final["completed_rounds"], 2)
+        self.assertEqual(final["reported_usage"], {"input_tokens": 300, "cached_input_tokens": 120, "output_tokens": 60})
+        records = [self.run_cli(["record", "--run", directory, "--round", str(n)], mode="reuse") for n in (1, 2)]
+        self.assertEqual(records[0]["worker_thread_id"], records[1]["worker_thread_id"])
+        self.assertEqual([r["usage"]["first_observed_input_tokens"] for r in records], [100, 200])
+        self.assertTrue(all(Path(r["usage_file"]).is_file() for r in records))
+        self.assertIsNone(records[1]["usage"]["totals_observed"]["cache_write_input_tokens"])
+        self.assertIn(note["id"], read_json(Path(directory) / "state.json")["settled_notes"])
+
+    def test_codex_reuses_at_most_three_dispatches(self):
+        result = self.run_cli(self.start_args, mode="rotation")
+        self.assertEqual((result["status"], result["completed_rounds"], result["worker_attempts"]), ("finished", 4, 4))
+        records = [read_json(Path(result["run"]) / f"round-{n:03d}/attempt-{n:03d}/input.json") for n in range(1, 5)]
+        thread = records[1]["resume_thread_id"]
+        self.assertTrue(thread)
+        self.assertEqual([r["resume_thread_id"] for r in records], [None, thread, thread, None])
+
+    def test_codex_rotates_after_recorded_context_compaction(self):
+        result = self.run_cli(self.start_args, mode="compaction")
+        self.assertEqual((result["status"], result["completed_rounds"]), ("finished", 4))
+        records = [read_json(Path(result["run"]) / f"round-{n:03d}/attempt-{n:03d}/input.json") for n in range(1, 5)]
+        first = records[1]["resume_thread_id"]
+        second = records[3]["resume_thread_id"]
+        self.assertTrue(first and second and first != second)
+        self.assertEqual([r["resume_thread_id"] for r in records], [None, first, None, second])
+
+    def test_legacy_worker_with_unknown_dispatch_count_starts_a_fresh_session(self):
+        result = self.run_cli([*self.start_args, "--one-round"], mode="legacy")
+        directory = Path(result["run"])
+        state_path = directory / "state.json"
+        state = read_json(state_path)
+        worker = state["workers"]["research"]
+        del worker["dispatches"], worker["requirements"]
+        write_json(state_path, state)
+        final = self.run_cli(["resume", "--run", str(directory)], mode="legacy")
+        self.assertEqual((final["status"], final["completed_rounds"]), ("finished", 2))
+        self.assertIsNone(read_json(directory / "round-002/attempt-002/input.json")["resume_thread_id"])
+
+    def test_background_controller_survives_the_launcher_and_keeps_the_run_lock(self):
+        receipt = self.run_cli([*self.start_args, "--background"], mode="pause")
+        directory = Path(receipt["run"])
+        deadline = time.monotonic() + 10
+        while not (self.workspace / "worker-attempts.txt").is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        try:
+            self.assertTrue((self.workspace / "worker-attempts.txt").is_file())
+            self.assertEqual(self.run_cli(["status", "--run", str(directory)])["status"], "running")
+            duplicate = self.run_cli(["resume", "--background", "--run", str(directory)], ok=False)
+            self.assertIn("already has an active controller", duplicate)
+        finally:
+            self.run_cli(["pause", "--run", str(directory)])
+            deadline = time.monotonic() + 10
+            while read_json(directory / "state.json")["status"] == "running" and time.monotonic() < deadline:
+                time.sleep(0.05)
+        self.assertEqual(read_json(directory / "state.json")["status"], "paused")
+        if os.name == "nt":
+            from ctypes import WinDLL, wintypes
+
+            kernel = WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            process = kernel.OpenProcess(0x00100000, False, receipt["controller_pid"])
+            if process:
+                try:
+                    self.assertEqual(kernel.WaitForSingleObject(process, 10000), 0)
+                finally:
+                    kernel.CloseHandle(process)
 
     def test_rate_limit_pauses_and_preserves_reset_delay(self):
         summary = self.run_cli(self.start_args, mode="rate", ok=False)
@@ -229,13 +400,47 @@ class RelayTests(unittest.TestCase):
                 self.assertLess(time.monotonic(), deadline, "worker never reported its current command")
                 time.sleep(0.025)
             self.assertEqual(progress["activity"]["last_tool_event"], "item.started")
+            self.assertEqual(progress["activity"]["worker_thread_id"], "fake-1")
+            history = self.run_cli(["history", "--run", directory])
+            self.assertEqual((history["status"], history["rounds"]), ("running", []))
             self.assertTrue(self.run_cli(["pause", "--run", directory])["pause_requested"])
             paused = running.result(timeout=5)
         self.assertEqual((paused["status"], paused["reason"], paused["completed_rounds"]), ("paused", "user_pause", 0))
         self.assertTrue(paused["needs_retry_confirmation"])
+        with self.open_shared(Path(directory)) as shared:
+            shared.call("project_record_decision", decisionId="PROJECT-MODULE-example", subject="Example research topic",
+                        decision="Long topic body " * 300, evidence=["evidence.md"], actorId="researcher", expectedRevision=0)
         continued = self.run_cli([*resume, "--retry-round", "--model", "after-pause"], mode="pause")
         self.assertEqual((continued["status"], continued["model"]), ("finished", "after-pause"))
         self.assertFalse(continued["pause_requested"])
+        first = read_json(Path(directory) / "round-001/attempt-001/input.json")
+        retried = read_json(Path(directory) / "round-001/attempt-002/input.json")
+        self.assertEqual(first["context"]["shared_state"]["revision"], 0)
+        self.assertEqual(retried["context"]["shared_state"]["revision"], 1)
+        self.assertEqual(retried["context"]["shared_state"]["entries"], [
+            {"decision_id": "PROJECT-MODULE-example", "subject": "Example research topic", "sources": ["evidence.md"]},
+        ])
+        self.assertIn("project_open_session", retried["prompt"])
+        self.assertIn("project_get_surface", retried["prompt"])
+
+    def test_reads_the_published_handoff_after_a_local_checkpoint_diverges(self):
+        started = self.run_cli([*self.start_args, "--one-round"])
+        directory = Path(started["run"])
+        path = directory / "state.json"
+        state = read_json(path)
+        last = state["last"]
+        last["body"]["next_question"] = "陈旧检查点中的问题"
+        write_json(path, state)
+        with self.open_shared(directory) as shared:
+            _, rows = shared.view(1)
+            metadata = {key: value for key, value in rows[0].items() if key != "decision"}
+            verified = shared.handoff(metadata, last)
+        self.assertEqual(verified["body"]["next_question"], "不同窗还出现相同的弱线组合吗")
+        result = self.run_cli(["resume", "--run", str(directory)])
+        self.assertEqual(result["completed_rounds"], 2)
+        sent = read_json(directory / "round-002/attempt-002/input.json")
+        self.assertEqual(sent["context"]["previous_handoff"]["proposed_question"], "不同窗还出现相同的弱线组合吗")
+        self.assertEqual(sent["context"]["shared_state"]["previous_decision"], last["id"])
 
     def test_dsh_rounds_publish_through_the_same_controller(self):
         def dispatch(args, following, expected_prompt):
